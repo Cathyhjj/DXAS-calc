@@ -68,9 +68,26 @@ non-finite numeric literals.
 
 ## Legacy compatibility and unresolved assumptions
 
-The refactored Bragg and Laue geometry formulas preserve the numerical behavior
-already migrated into `dxas_core.py`. This is a compatibility baseline, not an
-experimental validation claim.
+The refactored geometry retains the `dxas_core.py` numerical baseline except
+for the corrected asymmetric Bragg detector projection. This is a compatibility
+baseline, not an experimental validation claim.
+
+For Bragg, let `s = +1` for upper and `s = -1` for lower, `theta` be the
+positive Bragg angle, and `alpha` the signed asymmetry. The surface tangent is
+at `alpha + s*theta` to the incident ray and the exit ray is at `2*s*theta`.
+Projecting the illuminated surface segment onto the plane perpendicular to
+the exit ray gives:
+
+```text
+signed detector width = (1 - q / geometric_focus)
+                        * signed surface footprint * sin(theta - s*alpha)
+```
+
+The previous `sin(theta)` exit projection was valid only for symmetric Bragg.
+The corrected factor is positive within the physical cut domain and retains
+the legacy lower-branch signed footprint. Symmetric Bragg and Laue results
+are unchanged. Detector sampling and the convolved total resolution inherit
+the corrected beam width.
 
 In particular, the Laue bent-span equation currently uses
 
@@ -91,6 +108,9 @@ The calculation layer rejects configurations before evaluating formulas when:
 - a Si or Ge reflection is systematically absent in the diamond-cubic lattice
   (indices must be all odd, or all even with a sum divisible by four);
 - the requested energy cannot satisfy Bragg's law for the selected plane;
+- the canonical asymmetry cut is outside `|alpha| < theta` for Bragg or
+  `|alpha| < 90 degrees - theta` for Laue; grazing boundaries and periodic
+  aliases are excluded before invoking the reflectivity solver;
 - a distance, pixel size, or crystal thickness is non-positive;
 - source size is negative, or polarization is not sigma, pi, or unpolarized;
 - the full divergence is not in the non-periodic geometric domain between zero
@@ -101,6 +121,11 @@ The calculation layer rejects configurations before evaluating formulas when:
 
 Validation errors are structured (`field`, `code`, `message`) so the web app can
 place each message beside the control that needs attention.
+
+Bragg cuts are not additionally restricted by the Laue limit: for example,
+`theta = 80 degrees, alpha = 70 degrees` is a valid Bragg cut with oriented
+incidence/exit angles of 150 and 10 degrees. Vector-projection tests cover both
+branches, both curvature signs, both asymmetry signs and image inversion.
 
 ## Crystal reflectivity and intrinsic-width workflow
 
@@ -136,6 +161,13 @@ The JSON plotting curve is evenly sampled to at most 2501 points for responsive
 Plotly interaction and reports both its displayed and source sample counts.
 Source and pixel response functions are applied as zero-padded linear
 convolutions using NumPy FFTs, avoiding input-dependent quadratic Python loops.
+
+An opt-in integration test checks asymmetric Si(111) Bragg at alpha ±10° on
+both branches against a 40001-point real XOP scan, independently constructed
+response kernels, direct linear convolution and half-height interpolation
+(relative tolerance 1e-4). The test requires XOP, so a fallback cannot silently
+pass. It validates numerical propagation of the corrected detector term;
+it does not independently certify the existing branch-to-XOP cut mapping.
 
 Production pins XOPPY 1.0.53, xraylib 4.2.0, crystalpy 0.0.25, and six 1.17.0.
 The response model string also records the solver versions used at runtime. Reference fixtures

@@ -13,7 +13,7 @@ regression tests; these checks do not constitute experimental validation.
   order-dependent calculations for the web application.
 - Inputs and outputs use immutable, JSON-safe models with units in every field
   name.
-- Invalid Miller indices, unreachable energies, zero radii, geometry
+- Invalid Miller indices, unreachable energies, nonphysical Bragg/Laue cuts, zero radii, geometry
   singularities, and extreme JSON numbers return structured field errors.
 - Signed orientation values are retained separately from non-negative display
   magnitudes.
@@ -93,7 +93,10 @@ results, so it can be shared or saved alongside an experiment.
   headings retain input summaries and error counts. Common reflection buttons
   fill h, k, and l without replacing the rest of the setup.
 - Expand the pending-change count to review old and new input values. **Revert**
-  restores the last calculated inputs; selecting a changed field focuses it.
+  restores the last calculated inputs and diagram, including after a failed or
+  canceled drag calculation. It also preserves whether crystal thickness was
+  manually selected; automatic thickness still switches to 50 µm for Laue.
+  Selecting a changed field focuses it.
 - Inputs are saved locally in the browser, including unfinished numeric fields.
   On reopening, those inputs are restored and calculated again. Results and
   comparison baselines are not stored. If browser storage is unavailable, use
@@ -132,15 +135,22 @@ npm test --prefix frontend
 npm run build --prefix frontend
 ```
 
+Run the real XOP reference and independent fine-grid convolution checks with:
+
+```bash
+DXASCALC_RUN_XOP_INTEGRATION=1 python -m unittest discover -s tests -v
+```
+
 Developers who install the optional test dependencies with
 `pip install -e '.[dev]'` can run the same Python suite through `python -m pytest`.
 Pytest discovery is restricted to `tests/`, so the archived sample project and
 its optional scientific dependencies are not collected.
 
-The characterization suite freezes representative Bragg and Laue results from
-the previous `dxas_core.py` implementation, including upper/lower conditions,
-positive/negative radii, asymmetric Ge(220), diamond-cubic reflection rules,
-and error-boundary behavior.
+The characterization suite preserves representative Bragg and Laue results
+from `dxas_core.py`, except the corrected asymmetric Bragg exit projection.
+Independent vector tests cover that correction, upper/lower branches, signed
+radii, asymmetry domains and image inversion. Frontend tests include mounted
+React recovery flows, canceled/stale requests and automatic/manual thickness.
 
 ## API
 

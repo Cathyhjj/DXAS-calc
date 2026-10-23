@@ -274,6 +274,14 @@ export function distanceChangeFromRelayout(update, geometry, scaleMode = SCALE_S
 }
 
 export function distanceRelayoutAction(update, geometry, scaleMode = SCALE_SCHEMATIC) {
+  // Rejected shape edits must restore Plotly's mutable shape, even if an old
+  // drag event arrives after the handle has become non-editable.
+  if (geometry && hasShapeUpdate(update, SOURCE_SHAPE_INDEX) && !isDistanceDraggable(geometry.sourceDistanceM)) {
+    return { kind: "reset", target: "source" };
+  }
+  if (geometry && hasShapeUpdate(update, DETECTOR_SHAPE_INDEX) && !isDistanceDraggable(geometry.detectorDistanceM)) {
+    return { kind: "reset", target: "detector" };
+  }
   const change = distanceChangeFromRelayout(update, geometry, scaleMode);
   if (!change) return null;
   const current = change.target === "source" ? geometry.sourceDistanceM : geometry.detectorDistanceM;

@@ -31,6 +31,18 @@ class WebApiTests(unittest.TestCase):
         json.dumps(body, allow_nan=False)
         return body
 
+    def test_invalid_geometry_cut_is_rejected_before_resolution_solver(self):
+        enricher = mock.Mock(side_effect=AssertionError("invalid cuts must not reach the solver"))
+        client = create_app(resolution_enricher=enricher).test_client()
+        for geometry, alpha in (("bragg", 30), ("bragg", -30), ("laue", 80), ("laue", -80)):
+            with self.subTest(geometry=geometry, alpha=alpha):
+                response = client.post("/api/calculate", json={"geometry": geometry, "asymmetry_angle_deg": alpha})
+                self.assertEqual(response.status_code, 422)
+                issue = self.assert_strict_json(response)["issues"][0]
+                self.assertEqual(issue["code"], "asymmetry_outside_geometry")
+                self.assertEqual(issue["field"], "asymmetry_angle_deg")
+        enricher.assert_not_called()
+
     def test_calculate_serializes_injected_intrinsic_resolution(self):
         captured = []
 

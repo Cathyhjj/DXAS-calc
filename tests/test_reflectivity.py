@@ -384,6 +384,22 @@ class ResolutionEnrichmentTests(unittest.TestCase):
 class XopReferenceIntegrationTests(unittest.TestCase):
     """Opt-in regression against independently recorded ``diff_pat`` output."""
 
+    def test_asymmetric_bragg_total_matches_independent_fine_grid_convolution(self) -> None:
+        from tests.xop_convolution_reference import direct_fine_grid_total
+
+        for condition in ("upper", "lower"):
+            for alpha in (-10.0, 10.0):
+                with self.subTest(condition=condition, alpha=alpha):
+                    config = DXASConfig(condition=condition, asymmetry_angle_deg=alpha)
+                    geometry = calculate(config)
+                    actual = enrich_with_intrinsic_resolution(config, geometry)
+                    expected, pixel_ev = direct_fine_grid_total(config, geometry)
+                    self.assertIn("xop", actual.reflectivity_model.lower())
+                    self.assertIsNotNone(actual.total_resolution_ev_fwhm)
+                    self.assertAlmostEqual(geometry.detector_sampling_ev_per_pixel, pixel_ev, places=10)
+                    self.assertTrue(math.isclose(actual.total_resolution_ev_fwhm, expected, rel_tol=1e-4),
+                                    f"Production FWHM {actual.total_resolution_ev_fwhm} != independent {expected}")
+
     def test_si_reflections_match_xop_diff_pat_v1_8_reference(self) -> None:
         fixture_path = (
             Path(__file__).parent

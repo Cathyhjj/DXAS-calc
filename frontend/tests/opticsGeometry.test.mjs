@@ -52,6 +52,8 @@ test("physical coordinates retain positive p and q outside pointer limits", () =
     assert.ok(Math.abs(Math.hypot(geometry.detector.x, geometry.detector.y) - q) < 1e-10);
     assert.equal(distanceChangeFromRelayout({ "shapes[0].x0": 1 }, geometry, SCALE_PHYSICAL), null);
     assert.equal(distanceChangeFromRelayout({ "shapes[1].x0": 1 }, geometry, SCALE_PHYSICAL), null);
+    assert.deepEqual(distanceRelayoutAction({ "shapes[0].x0": 1 }, geometry, SCALE_PHYSICAL), { kind: "reset", target: "source" });
+    assert.deepEqual(distanceRelayoutAction({ "shapes[1].x0": 1 }, geometry, SCALE_PHYSICAL), { kind: "reset", target: "detector" });
   }
   assert.equal(distanceToDisplay(0.005, SCALE_PHYSICAL), 0.005);
   assert.equal(displayToDistance(120, SCALE_PHYSICAL), 120);

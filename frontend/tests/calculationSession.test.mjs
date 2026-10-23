@@ -30,6 +30,26 @@ const success = (result = { bragg_angle_deg: 14.31 }) => ({
   payload: { result },
 });
 
+test("accepted input intent belongs to the submitted snapshot, including stale responses", async () => {
+  const { session, calls } = harness();
+  const metadata = { thicknessEdited: false };
+  const first = session.submit(undefined, metadata);
+  metadata.thicknessEdited = true;
+  session.edit({ ...DEFAULT_CONFIG, crystal_thickness_um: 75 });
+  calls[0].response.resolve(success());
+  await first;
+  assert.equal(session.read().accepted.metadata.thicknessEdited, false);
+  assert.equal(session.read().accepted.canonicalConfig.crystal_thickness_um, 200);
+  const second = session.submit(undefined, { thicknessEdited: true });
+  const third = session.submit(undefined, { thicknessEdited: false });
+  calls[2].response.resolve(success());
+  await third;
+  calls[1].response.resolve(success());
+  await second;
+  assert.equal(session.read().accepted.metadata.thicknessEdited, false);
+  assert.equal(calls[0].config.thicknessEdited, undefined, "UI intent must not leak into the scientific request");
+});
+
 test("a successful old request cannot mark a changed draft current", async () => {
   const { session, calls } = harness();
   const first = session.submit();

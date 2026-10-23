@@ -398,7 +398,7 @@ export function makeOpticsFigure(geometry, config, result, scaleMode, shapeRevis
         symbol: "diamond",
         line: { color: "#ffffff", width: 1.5 },
       },
-      hovertemplate: `Source<br>p = ${formatNumber(geometry.sourceDistanceM, 4)} m<br>Drag the source plane to adjust<extra></extra>`,
+      hovertemplate: `Source<br>p = ${formatNumber(geometry.sourceDistanceM, 4)} m<br>${isDistanceDraggable(geometry.sourceDistanceM) ? "Drag the source plane to adjust" : "Edit numeric p to adjust"}<extra></extra>`,
       meta: { role: "source" },
     },
     {
@@ -436,6 +436,21 @@ export function makeOpticsFigure(geometry, config, result, scaleMode, shapeRevis
         ]
       : []),
   ];
+
+  // Global shape editing is required for immediate pointer dragging. Plotly
+  // ignores shape.editable in that mode, so out-of-range planes must be
+  // non-editable traces; keep invisible shape slots to preserve relayout IDs.
+  for (const [target, distance, plane, width] of [
+    ["source", geometry.sourceDistanceM, geometry.sourceLine, 7],
+    ["detector", geometry.detectorDistanceM, geometry.detectorLine, 6],
+  ]) {
+    if (!isDistanceDraggable(distance)) data.push({
+      type: "scatter", mode: "lines", showlegend: false,
+      x: [plane.x0, plane.x1], y: [plane.y0, plane.y1],
+      line: { color: COLORS.incident, width }, hoverinfo: "skip",
+      meta: { role: `${target}-static-plane` },
+    });
+  }
 
   const commonAnnotation = {
     showarrow: false,
@@ -586,6 +601,7 @@ export function makeOpticsFigure(geometry, config, result, scaleMode, shapeRevis
         yref: "y",
         ...geometry.sourceLine,
         editable: isDistanceDraggable(geometry.sourceDistanceM),
+        visible: isDistanceDraggable(geometry.sourceDistanceM),
         layer: "above",
         line: { color: COLORS.incident, width: 7 },
         name: "source-handle",
@@ -596,6 +612,7 @@ export function makeOpticsFigure(geometry, config, result, scaleMode, shapeRevis
         yref: "y",
         ...geometry.detectorLine,
         editable: isDistanceDraggable(geometry.detectorDistanceM),
+        visible: isDistanceDraggable(geometry.detectorDistanceM),
         layer: "above",
         line: { color: COLORS.incident, width: 6 },
         name: "detector-handle",
@@ -615,6 +632,8 @@ export function OpticsCanvas({
   onSourceDistanceChange,
   onDetectorDistanceChange,
   projectionAngleCurrent = false,
+  resetRevision = 0,
+  acceptedRequestId = null,
 }) {
   const [scaleMode, setScaleMode] = useState(SCALE_SCHEMATIC);
   const [showGuides, setShowGuides] = useState(true);
@@ -705,7 +724,7 @@ export function OpticsCanvas({
     setAnnouncement("");
     setShapeRevision((current) => current + 1);
     lastCommittedRef.current = { source, detector };
-  }, [config.source_distance_m, config.detector_distance_m]);
+  }, [config.source_distance_m, config.detector_distance_m, resetRevision, acceptedRequestId]);
 
   const plotConfig = useMemo(
     () => ({

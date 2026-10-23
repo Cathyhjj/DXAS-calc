@@ -131,6 +131,7 @@ export function App() {
   const [workbenchView, setWorkbenchView] = useState("optics");
   const [catalogAttempt, setCatalogAttempt] = useState(0);
   const [replacementUndo, setReplacementUndo] = useState(null);
+  const [canvasResetRevision, setCanvasResetRevision] = useState(0);
   const workspaceRef = useRef(null);
   const workspaceDragRef = useRef(null);
   const [inspectorWidth, setInspectorWidth] = useState(null);
@@ -221,6 +222,9 @@ export function App() {
   const commitConfig = useCallback((nextConfig) => {
     configRef.current = nextConfig;
     sessionRef.current.edit(nextConfig);
+    // Returning inputs to the accepted values is also a restoration, even
+    // when done by typing rather than using Revert.
+    if (sessionRef.current.read().isCurrent) setCanvasResetRevision((value) => value + 1);
   }, []);
 
   useEffect(() => {
@@ -238,7 +242,9 @@ export function App() {
   }, [draftSaved, calculation.revision]);
 
   const calculate = useCallback(async (candidate) => {
-    const outcome = await sessionRef.current.submit(candidate);
+    const outcome = await sessionRef.current.submit(candidate, {
+      thicknessEdited: thicknessEditedRef.current,
+    });
     if (outcome.kind === "invalid" && outcome.owned) {
       const nextSections = {};
       for (const issue of outcome.issues) {
@@ -498,6 +504,7 @@ export function App() {
       setSelectedPresetId(presetId);
       const preset = presets.find((item) => item.id === presetId);
       if (!preset?.config) return;
+      setCanvasResetRevision((value) => value + 1);
       setReplacementUndo({ config: { ...configRef.current }, energyInputEv, thicknessEdited: thicknessEditedRef.current });
       setFileMessage({ kind: "success", text: `Loaded ${preset.name}.`, canUndo: true });
       const next = cloneConfig(preset.config);
@@ -536,6 +543,7 @@ export function App() {
   );
 
   const handleReset = useCallback(() => {
+    setCanvasResetRevision((value) => value + 1);
     setReplacementUndo({ config: { ...configRef.current }, energyInputEv, thicknessEdited: thicknessEditedRef.current });
     const next = cloneConfig(DEFAULT_CONFIG);
     thicknessEditedRef.current = false;
@@ -551,6 +559,7 @@ export function App() {
 
   const handleUndoReplacement = useCallback(() => {
     if (!replacementUndo) return;
+    setCanvasResetRevision((value) => value + 1);
     sessionRef.current.cancel();
     thicknessEditedRef.current = replacementUndo.thicknessEdited;
     commitConfig(replacementUndo.config);
@@ -563,15 +572,16 @@ export function App() {
   }, [calculate, commitConfig, replacementUndo]);
 
   const handleRevert = useCallback(() => {
-    if (!calculatedConfig) return;
+    const accepted = sessionRef.current.read().accepted;
+    if (!accepted) return;
     sessionRef.current.cancel();
-    thicknessEditedRef.current = true;
-    commitConfig(cloneConfig(calculatedConfig));
-    setEnergyInputEv(kevToEvInput(calculatedConfig.energy_kev));
+    thicknessEditedRef.current = accepted.metadata?.thicknessEdited === true;
+    commitConfig(cloneConfig(accepted.canonicalConfig));
+    setEnergyInputEv(kevToEvInput(accepted.canonicalConfig.energy_kev));
     setSelectedElement("");
     setSelectedPresetId("");
     setReplacementUndo(null);
-  }, [calculatedConfig, commitConfig]);
+  }, [commitConfig]);
 
   const handleSaveConfiguration = useCallback(() => {
     setMenuOpen(false);
@@ -610,6 +620,7 @@ export function App() {
       }
       setReplacementUndo({ config: { ...configRef.current }, energyInputEv, thicknessEdited: thicknessEditedRef.current });
       thicknessEditedRef.current = true;
+      setCanvasResetRevision((value) => value + 1);
       commitConfig(next);
       setEnergyInputEv(kevToEvInput(next.energy_kev));
       setSelectedElement("");
@@ -947,6 +958,8 @@ export function App() {
               {result ? <OpticsCanvas
                 config={displayedConfig}
                 result={result}
+                resetRevision={canvasResetRevision}
+                acceptedRequestId={calculation.accepted?.requestId}
                 onSourceDistanceChange={handleSourceDistanceChange}
                 onDetectorDistanceChange={handleDetectorDistanceChange}
                 projectionAngleCurrent={projectionAngleCurrent}

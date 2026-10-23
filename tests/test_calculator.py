@@ -1,9 +1,8 @@
 """Contract and numerical-regression tests for the public DXAS calculator API.
 
-The golden values below were generated from the legacy ``dxas_core.py``
-implementation before the public API was introduced.  They are intentionally
-hard-coded so a change to an optics formula cannot silently update its own
-expected result.
+Golden values preserve the legacy model except the asymmetric Bragg detector
+projection, corrected using an independent vector projection (October 2026).
+They are hard-coded so formula edits cannot update their own expected result.
 """
 
 from __future__ import annotations
@@ -217,8 +216,8 @@ class CalculatorContractTests(unittest.TestCase):
                     "effective_angular_span_signed_mrad": 10.777295486790534,
                     "bent_energy_span_signed_ev": 525.6314814715244,
                     "geometric_focus_m": -0.19677369628998725,
-                    "detector_beam_width_signed_mm": 26.156222438632128,
-                    "detector_sampling_signed_ev_per_pixel": 1.5071886318009904,
+                    "detector_beam_width_signed_mm": 13.067798118619182,
+                    "detector_sampling_signed_ev_per_pixel": 3.016756208851649,
                     "focus_kind": "virtual",
                     "image_inverted": False,
                 },
@@ -232,8 +231,8 @@ class CalculatorContractTests(unittest.TestCase):
                     "effective_angular_span_signed_mrad": -26.659921790203242,
                     "bent_energy_span_signed_ev": -1300.2607382970295,
                     "geometric_focus_m": 0.6419760618054857,
-                    "detector_beam_width_signed_mm": -7.070379695610245,
-                    "detector_sampling_signed_ev_per_pixel": 13.792690006849808,
+                    "detector_beam_width_signed_mm": -10.49530123072726,
+                    "detector_sampling_signed_ev_per_pixel": 9.291734770486402,
                     "focus_kind": "real",
                     "image_inverted": False,
                 },
@@ -617,7 +616,7 @@ class CalculatorContractTests(unittest.TestCase):
                     self.base,
                     asymmetry_angle_deg=-13.724623862086823,
                 ),
-                "singular_crystal_rotation",
+                "asymmetry_outside_geometry",
                 "asymmetry_angle_deg",
             ),
             (

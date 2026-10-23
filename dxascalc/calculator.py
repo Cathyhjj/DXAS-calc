@@ -290,7 +290,8 @@ def _near_zero(value: float, scale: float = 1.0) -> bool:
 def calculate(config: DXASConfig) -> CalculationResult:
     """Calculate DXAS outputs without mutating input or external state.
 
-    The equations intentionally preserve the formulas in ``dxas_core.py``.
+    The equations retain the legacy model, with the asymmetric Bragg exit
+    projection corrected to the detector plane normal to the outgoing ray.
     Fields with explicit signed companions expose absolute display magnitudes
     alongside legacy signs.  Geometric focus retains its signed distance and
     also exposes the real/virtual classification through ``focus_kind``.
@@ -357,6 +358,27 @@ def calculate(config: DXASConfig) -> CalculationResult:
             "singular_bragg_angle",
             "Bragg angle is too close to zero for the dispersion relation.",
             "energy_kev",
+        )
+
+    # Canonical cuts are measured from the symmetric cut of each geometry.
+    # Bragg requires incidence and exit on the same face; Laue requires
+    # transmission through opposite faces. Exclude grazing boundaries too.
+    # Do not cap Bragg at 90-theta: obtuse oriented angles still have valid
+    # positive sine projections in a backscattering geometry.
+    asymmetry_limit = theta0 if geometry is GeometryType.BRAGG else math.pi / 2.0 - theta0
+    if asymmetry_limit - abs(asymmetry_rad) <= _ABS_TOL:
+        raise InvalidConfigurationError(
+            (
+                _error(
+                    "asymmetry_outside_geometry",
+                    (
+                        "%s geometry requires |asymmetry| < %.6g degrees at this energy "
+                        "and reflection; grazing incidence or exit is excluded."
+                        % (geometry.value.capitalize(), math.degrees(asymmetry_limit))
+                    ),
+                    "asymmetry_angle_deg",
+                ),
+            )
         )
 
     divergence_half = divergence_rad / 2.0
@@ -474,8 +496,12 @@ def calculate(config: DXASConfig) -> CalculationResult:
         "Detector magnification",
     )
     if geometry is GeometryType.BRAGG:
+        # Project the illuminated surface onto a plane normal to the outgoing
+        # ray. The positive exit factor preserves the legacy footprint sign
+        # for the lower branch (sin(signed_theta-alpha) would flip that sign).
+        exit_projection = math.sin(theta0 - condition_sign * asymmetry_rad)
         detector_width_signed_m = (
-            detector_magnification * footprint_signed_m * math.sin(theta0)
+            detector_magnification * footprint_signed_m * exit_projection
         )
     else:
         laue_projection = math.cos(2.0 * theta0)
@@ -552,6 +578,9 @@ def calculate(config: DXASConfig) -> CalculationResult:
         "The ray geometry treats the source as a point; the resolution service separately applies the configured finite source FWHM.",
     ]
     if geometry is GeometryType.BRAGG:
+        assumptions.append(
+            "Bragg detector width is projected perpendicular to the outgoing ray using the asymmetric exit angle; its signed companion retains the crystal-footprint orientation."
+        )
         assumptions.append(
             "Bragg bent-crystal angular span follows the legacy minus formula: divergence - footprint / radius."
         )

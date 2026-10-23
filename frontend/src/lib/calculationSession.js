@@ -86,8 +86,11 @@ export function createCalculationSession(initialDraft, request, notify = () => {
     return read();
   }
 
-  async function submit(candidate = state.draft) {
+  async function submit(candidate = state.draft, metadata = {}) {
     const requestConfig = { ...candidate };
+    // UI intent belongs to the submitted snapshot, not to whatever draft is
+    // live when an asynchronous response arrives. It is never sent to the API.
+    const requestMetadata = { ...metadata };
     const submittedRevision = state.revision;
     const id = ++sequence;
     controller?.abort();
@@ -100,6 +103,7 @@ export function createCalculationSession(initialDraft, request, notify = () => {
         submittedRevision,
         config: requestConfig,
         canonicalConfig: canonicalConfig(requestConfig),
+        metadata: requestMetadata,
       },
       error: null,
     });
@@ -131,6 +135,7 @@ export function createCalculationSession(initialDraft, request, notify = () => {
       const accepted = {
         requestId: id,
         canonicalConfig: canonicalConfig(requestConfig),
+        metadata: requestMetadata,
         result: response.payload.result,
       };
       update({ ...state, pending: null, accepted, error: null });
