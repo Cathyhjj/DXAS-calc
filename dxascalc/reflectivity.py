@@ -25,9 +25,11 @@ from typing import Callable, Sequence, Tuple
 
 import numpy as np
 
+from .calculator import focus_numerator
 from .models import (
     CalculationIssue,
     CalculationResult,
+    Condition,
     DXASConfig,
     GeometryType,
     Material,
@@ -202,31 +204,63 @@ def combine_resolution_fwhm(*terms_ev: float) -> float:
 
 
 def xop_asymmetry_angle_deg(
-    geometry: GeometryType | str, app_asymmetry_angle_deg: float
+    geometry: GeometryType | str,
+    app_asymmetry_angle_deg: float,
+    condition: Condition | str,
 ) -> float:
-    """Map the app's symmetry-relative angle to XOP's surface-plane angle.
+    """Map the app's signed cut and diffraction branch to XOP's surface angle.
 
-    XOP defines asymmetry between the Bragg planes and crystal surface, making
-    symmetric Bragg 0 degrees and symmetric Laue 90 degrees.  The app uses zero
-    as the symmetric setting in both geometries.
+    XOP measures asymmetry between the Bragg planes and the crystal surface,
+    with symmetric Bragg at 0 degrees and symmetric Laue at 90 degrees.  Its
+    sign selects which beam is grazing: diff_pat reports the incident
+    direction cosine |Gamma0| = |sin(theta + alpha_X)| in both geometries, so
+    a positive Bragg alpha_X makes the exit beam grazing.
+
+    The app's angle is a signed lab-frame rotation, so the lower branch is the
+    mirror image of the upper branch with the opposite cut: in Bragg the upper
+    branch enters at theta + alpha and the lower at theta - alpha, and in Laue
+    the upper branch has gamma0 = cos(alpha + theta) and the lower
+    cos(alpha - theta).  With s = +1 (upper) or -1 (lower), XOP therefore
+    receives s*alpha for Bragg and 90 + s*alpha for Laue.
     """
 
     angle = _finite_float(app_asymmetry_angle_deg, "asymmetry angle")
     value = geometry.value if isinstance(geometry, GeometryType) else str(geometry)
     value = value.strip().lower()
+    branch = condition.value if isinstance(condition, Condition) else str(condition)
+    branch = branch.strip().lower()
+    if branch == Condition.UPPER.value:
+        sign = 1.0
+    elif branch == Condition.LOWER.value:
+        sign = -1.0
+    else:
+        raise ValueError("condition must be 'upper' or 'lower'")
     if value == GeometryType.BRAGG.value:
-        return angle
+        return sign * angle
     if value == GeometryType.LAUE.value:
-        return 90.0 - angle
+        return 90.0 + sign * angle
     raise ValueError("geometry must be 'bragg' or 'laue'")
 
 
 def source_size_resolution_ev_fwhm(
-    config: DXASConfig, bragg_angle_deg: float
+    config: DXASConfig, result: CalculationResult
 ) -> float:
-    """Convert a Gaussian source-size FWHM to energy FWHM at the crystal."""
+    """Energy FWHM that a Gaussian source of finite size spreads over one pixel.
 
-    theta = math.radians(_finite_float(bragg_angle_deg, "Bragg angle"))
+    A source point displaced by ``delta`` across the beam reaches a given
+    detector pixel through a different point of the bent crystal, at a
+    different glancing angle.  To first order the energy recorded there moves by
+
+        dE / d(delta) = (E cot(theta) / p) * (1 - q / (R*N)) / (1 - q / f)
+
+    with ``f`` the signed geometric focus, ``q`` the detector distance, ``R``
+    the signed bending radius and ``N`` the focus numerator.  It is
+    ``source / (p + q)`` for a flat symmetric crystal, ``source / p`` with the
+    detector on the crystal, and vanishes at ``q = R*N`` (``R sin(theta)`` for
+    symmetric Bragg).  The former ``source / p`` held only in that second limit.
+    """
+
+    theta = math.radians(_finite_float(result.bragg_angle_deg, "Bragg angle"))
     tangent = math.tan(theta)
     if tangent == 0.0 or not math.isfinite(tangent):
         raise ValueError("Bragg angle cannot be converted to source resolution")
@@ -235,8 +269,24 @@ def source_size_resolution_ev_fwhm(
         * 1.0e-6
         / _finite_float(config.source_distance_m, "source distance")
     )
+    detector_m = _finite_float(config.detector_distance_m, "detector distance")
+    focus_m = _finite_float(result.geometric_focus_m, "geometric focus")
+    magnification = 1.0 - detector_m / focus_m
+    if magnification == 0.0:
+        raise ValueError(
+            "the detector is at the geometric focus, where position no longer selects energy"
+        )
+    numerator = focus_numerator(
+        config.geometry,
+        config.condition,
+        theta,
+        math.radians(_finite_float(config.asymmetry_angle_deg, "asymmetry angle")),
+    )
+    lever = 1.0 - detector_m / (
+        _finite_float(config.bending_radius_m, "bending radius") * numerator
+    )
     return _finite_float(
-        abs(float(config.energy_kev) * 1000.0 * source_rad / tangent),
+        abs(float(config.energy_kev) * 1000.0 * source_rad / tangent * lever / magnification),
         "source-size energy resolution",
     )
 
@@ -277,7 +327,12 @@ def _parse_diff_pat(path: Path) -> Tuple[Tuple[float, ...], Tuple[float, ...], T
         except ValueError:
             continue
         if not all(math.isfinite(value) for value in row):
-            continue
+            # Dropping these rows would interpolate across the gap: thick,
+            # weakly bent asymmetric Bragg cuts lose their central rows this
+            # way and report a principal lobe several times too narrow.
+            raise ReflectivityUnavailableError(
+                "XOP diff_pat returned non-finite reflectivity values"
+            )
         angle.append(row[0])
         # diff_pat columns are p then s.  Tiny negative numerical noise is not
         # a physical negative intensity and is clamped at zero.
@@ -328,6 +383,7 @@ def _solve_with_xop(
     energy_ev: float,
     geometry: str,
     asymmetry_angle_deg: float,
+    condition: str,
     thickness_um: float,
     radius_m: float,
     polarization: str,
@@ -343,7 +399,7 @@ def _solve_with_xop(
         ) from exc
 
     geometry_index = 0 if geometry == GeometryType.BRAGG.value else 1
-    xop_angle = xop_asymmetry_angle_deg(geometry, asymmetry_angle_deg)
+    xop_angle = xop_asymmetry_angle_deg(geometry, asymmetry_angle_deg, condition)
     scan_half = _scan_half_width_urad(thickness_um, radius_m)
     executable_name = "diff_pat.exe" if platform.system() == "Windows" else "diff_pat"
     executable = Path(locations.home_bin()) / executable_name
@@ -468,6 +524,7 @@ def _solve_with_crystalpy(
     energy_ev: float,
     geometry: str,
     asymmetry_angle_deg: float,
+    condition: str,
     thickness_um: float,
     radius_m: float,
     polarization: str,
@@ -484,7 +541,7 @@ def _solve_with_crystalpy(
         ) from exc
 
     scan_half = _scan_half_width_urad(thickness_um, radius_m)
-    xop_angle = xop_asymmetry_angle_deg(geometry, asymmetry_angle_deg)
+    xop_angle = xop_asymmetry_angle_deg(geometry, asymmetry_angle_deg, condition)
     geometry_index = 0 if geometry == GeometryType.BRAGG.value else 1
     try:
         data, _setup, deviations = calc_xcrystal_angular_scan(
@@ -501,6 +558,13 @@ def _solve_with_crystalpy(
             angle_deviation_points=_SCAN_POINTS,
             calculation_strategy_flag=1,
         )
+        intensities = tuple(float(v) for v in data["intensityS"]) + tuple(
+            float(v) for v in data["intensityP"]
+        )
+        # max(0.0, nan) is 0.0, which would cut a hole in the profile; an
+        # overflowing thick-crystal run has no usable curve.
+        if not all(math.isfinite(value) for value in intensities):
+            raise ValueError("crystalpy returned non-finite reflectivity values")
         sigma_raw = tuple(max(0.0, float(v)) for v in data["intensityS"])
         pi_raw = tuple(max(0.0, float(v)) for v in data["intensityP"])
         tangent = math.tan(math.radians(bragg_angle_deg))
@@ -546,6 +610,7 @@ def _solve_cached(
     energy_ev: float,
     geometry: str,
     asymmetry_angle_deg: float,
+    condition: str,
     thickness_um: float,
     radius_m: float,
     polarization: str,
@@ -561,6 +626,7 @@ def _solve_cached(
         energy_ev=energy_ev,
         geometry=geometry,
         asymmetry_angle_deg=asymmetry_angle_deg,
+        condition=condition,
         thickness_um=thickness_um,
         radius_m=radius_m,
         polarization=polarization,
@@ -591,6 +657,11 @@ def solve_crystal_reflectivity(
         if isinstance(config.polarization, Polarization)
         else str(config.polarization).lower()
     )
+    condition = (
+        config.condition.value
+        if isinstance(config.condition, Condition)
+        else str(config.condition).lower()
+    )
     arguments = dict(
         material=material,
         h=int(config.h),
@@ -599,6 +670,7 @@ def solve_crystal_reflectivity(
         energy_ev=float(config.energy_kev) * 1000.0,
         geometry=geometry,
         asymmetry_angle_deg=float(config.asymmetry_angle_deg),
+        condition=condition,
         thickness_um=float(config.crystal_thickness_um),
         radius_m=float(config.bending_radius_m),
         polarization=polarization,
@@ -821,7 +893,7 @@ def _enrich_with_intrinsic_resolution_unbounded(
         )
 
     try:
-        source_ev = source_size_resolution_ev_fwhm(config, result.bragg_angle_deg)
+        source_ev = source_size_resolution_ev_fwhm(config, result)
     except (ValueError, OverflowError, ZeroDivisionError) as exc:
         warnings.append(
             CalculationIssue(
@@ -899,9 +971,9 @@ def _enrich_with_intrinsic_resolution_unbounded(
         warnings=tuple(warnings),
         assumptions=result.assumptions
         + (
-            "XOP asymmetry is measured between Bragg planes and crystal surface: symmetric Bragg maps to 0 degrees and symmetric Laue to 90 degrees; the crystal cut is independent of the upper/lower diffraction branch.",
+            "XOP asymmetry is measured between Bragg planes and crystal surface: symmetric Bragg maps to 0 degrees and symmetric Laue to 90 degrees. The lower branch mirrors the upper branch, so XOP receives s*alpha (Bragg) or 90 + s*alpha (Laue) with s = +1 upper and -1 lower, which keeps the grazing beam on the side the geometry draws.",
             "The XOP bent-crystal run uses the meridional radius magnitude, an effectively flat sagittal radius, isotropic elasticity, and Poisson ratio 0.22; radius sign mirrors the energy axis.",
-            "Source size is a Gaussian spatial FWHM whose angular width is source_size / source_distance.",
+            "Source size is a Gaussian spatial FWHM in the dispersive plane. Each detector pixel sees it through the bent crystal as an energy FWHM of E cot(theta) (source / p) |1 - q / (R N)| / |1 - q / f|, with N the focus numerator: source / (p + q) for a flat symmetric crystal, source / p at the crystal, and zero at q = R N.",
             "Detector response is a one-pixel top-hat with width detector_sampling_ev_per_pixel.",
             "Reflectivity integrated intensity is reported over energy offset and therefore has eV units.",
         ),

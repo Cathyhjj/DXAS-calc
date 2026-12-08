@@ -527,9 +527,9 @@ class WebApiTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
         result = response.get_json()["result"]
-        self.assertAlmostEqual(result["d_spacing_angstrom"], 1.9975766568519968)
-        self.assertAlmostEqual(result["bragg_angle_deg"], 14.375144198160534)
-        self.assertAlmostEqual(result["crystal_rotation_deg"], 97.12514419816054)
+        self.assertAlmostEqual(result["d_spacing_angstrom"], 2.0001752742728574)
+        self.assertAlmostEqual(result["bragg_angle_deg"], 14.356066901355165)
+        self.assertAlmostEqual(result["crystal_rotation_deg"], 97.10606690135516)
 
     def test_extreme_json_numbers_are_structured_422_errors(self):
         huge_400 = 10**400

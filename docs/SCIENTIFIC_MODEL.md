@@ -19,12 +19,24 @@ interface boundary. Other public inputs use the units below:
 | Bending radius | m | m |
 | Asymmetry angle | degree | rad |
 | Detector pixel size | µm | m |
-| Source-size FWHM | µm | m/rad contribution |
+| Source-size FWHM | µm | m |
 | Crystal thickness | µm | cm for XOP |
 
 Results include the unit in each field name. Width-like display values are
 non-negative magnitudes. A second `*_signed_*` field preserves the orientation
 or dispersion sign used by the legacy equations.
+
+## Lattice constants
+
+The geometry uses a = 5.431 Å for Si and a = 5.65735 Å for Ge. The Ge value is
+the one xraylib 4.2.0 gives, which is also the crystal the XOP and crystalpy
+reflectivity runs are built from, so the Bragg angle the geometry reports and
+the one the reflectivity profile is centred on are the same. The legacy value,
+5.65 Å, was 0.13 % short; it moved Ge Bragg angles by 0.007 to 0.04 degrees and the
+energy at a given angle by 10 to 26 eV between 8 and 20 keV. Si keeps 5.431 Å,
+within 0.0004 Å of both xraylib's 5.4307 Å and the CODATA 2018 value of
+5.431020511 Å; that difference moves Si(111) at 8 keV by under 0.001 degrees.
+A test fails if either constant drifts from xraylib by more than that.
 
 ## Bending-radius sign
 
@@ -38,6 +50,19 @@ The sign of the bending radius is part of the model and must not be discarded:
 
 The previous Streamlit form rejected negative radii even though the original
 Notebook calculator used them. That regression is intentionally removed.
+
+The sign is a curvature in the diagram's frame, the same on both branches:
+
+- Bragg upper: `R > 0` is concave toward the beam (a focusing bend, with a real
+  focus once `R < 2 p / sin(theta + alpha)`);
+- Bragg lower: the diagram is the mirror image, so the same `R > 0` is convex to
+  its beam and the focus is virtual; `R < 0` is the focusing bend there;
+- Laue, either branch: `R > 0` gives a real focus.
+
+A Bragg lower result with radius `R` and asymmetry `alpha` therefore equals the
+upper result with `-R` and `-alpha`; a Laue lower result equals the upper one
+with `-alpha` and the same `R`. The ray trace checks these orientations through
+the focus and the sign of the bend's effect on the energy span.
 
 ## Focus and image orientation
 
@@ -56,6 +81,34 @@ source-size contribution, and a one-pixel detector top-hat. The reported
 `total_resolution_ev_fwhm` is the interpolated FWHM after numerical convolution
 of those three response functions.
 
+The source-size term is the spread of energies that one detector pixel
+receives from a source of finite size. A source point displaced by `delta`
+across the beam reaches a fixed pixel through a different point of the bent
+crystal, at a different glancing angle, so to first order
+
+```text
+source energy FWHM = E cot(theta) (source FWHM / p)
+                     * |1 - q / (R N)| / |1 - q / geometric_focus|
+```
+
+where `q` is the detector distance, `R` the signed bending radius and `N` the
+focus numerator, `sin(s*theta - alpha)` for Bragg and `cos(alpha - s*theta)`
+for Laue. It reduces to `source / (p + q)` for a flat Bragg crystal, to
+`source / |p - q|` for a flat symmetric Laue crystal (whose polychromatic
+focus is at `q = p`), and to `source / p` with the detector on the crystal; it
+vanishes at `q = R N` (`R sin(theta)` for symmetric Bragg), the detector
+distance at which source size stops limiting the resolution. Earlier
+versions used `source / p` everywhere, which is only that on-crystal limit:
+it overstated the source term about 2 times for the Bragg presets and 8 to 13
+times for the Laue presets, and in the beamline-scale setups checked (p = 30 m)
+it was off by factors from 0.4 to 7 in either direction.
+The legacy notebook (`DXAS_calculator.py`) has the same bent-crystal form,
+derived through a virtual source of size `source * f / p`, but with the sign of
+its `q / (R sin(theta))` term reversed. The ray trace in
+`tests/test_ray_trace_oracle.py` moves the source point and follows the energy
+that reaches one pixel; it agrees with this expression to 1e-4 over every
+traced branch, radius sign and asymmetry.
+
 The total remains a model estimate, not a measured line-spread function. The
 Laue result warns that a separate detector-space Borrmann-fan broadening term
 is not included.
@@ -66,11 +119,12 @@ and includes a specific warning. It does not substitute zero or infer a total
 from the remaining terms. Responses are encoded as strict JSON without
 non-finite numeric literals.
 
-## Legacy compatibility and unresolved assumptions
+## Legacy compatibility and resolved assumptions
 
 The refactored geometry retains the `dxas_core.py` numerical baseline except
-for the corrected asymmetric Bragg detector projection. This is a compatibility
-baseline, not an experimental validation claim.
+for the corrected asymmetric Bragg detector projection and the Laue detector
+plane described below. This is a compatibility baseline, not an experimental
+validation claim.
 
 For Bragg, let `s = +1` for upper and `s = -1` for lower, `theta` be the
 positive Bragg angle, and `alpha` the signed asymmetry. The surface tangent is
@@ -85,20 +139,42 @@ signed detector width = (1 - q / geometric_focus)
 
 The previous `sin(theta)` exit projection was valid only for symmetric Bragg.
 The corrected factor is positive within the physical cut domain and retains
-the legacy lower-branch signed footprint. Symmetric Bragg and Laue results
-are unchanged. Detector sampling and the convolved total resolution inherit
-the corrected beam width.
+the legacy lower-branch signed footprint. Symmetric Bragg results are
+unchanged. Detector sampling and the convolved total resolution inherit the
+corrected beam width.
 
-In particular, the Laue bent-span equation currently uses
+Laue uses the same detector plane, perpendicular to the outgoing central ray,
+which is also how the workbench draws the detector:
+
+```text
+signed detector width = (1 - q / geometric_focus)
+                        * signed surface footprint * cos(alpha - s*theta)
+```
+
+The legacy code divided this by a further `cos(2*theta)`. That factor projects
+the exit beam onto a plane perpendicular to the *incident* beam instead, which
+no other part of the model assumes; it widened every Laue result by
+`1/cos(2*theta)` (14 % for Si(111) at 8.333 keV) and diverged at
+`theta = 45 degrees`. An independent ray trace of the bent crystal
+(`tests/test_ray_trace_oracle.py`) reproduces the corrected width on the plane
+normal to the outgoing ray and the legacy width only on the plane normal to the
+incident ray. Symmetric and asymmetric Laue widths, detector sampling and the
+convolved total resolution all change by that factor.
+
+The Laue bent-span equation keeps the legacy plus sign,
 
 ```text
 effective divergence = divergence + footprint / bending radius
 ```
 
-because that is the executable legacy behavior. A nearby legacy comment says it
-may need a minus sign. This convention remains explicit in every Laue result's
-assumptions until it is resolved against trusted experimental or literature
-reference cases.
+A legacy comment suggested it might need a minus sign. It does not: the sign
+of `footprint / R` only has meaning together with the radius convention the
+focus equation uses, and a ray trace of the bent crystal
+(`tests/test_ray_trace_oracle.py`), with the curvature that reproduces the Laue
+focus on every branch, also reproduces this span, sign and magnitude, on both
+Laue branches. A minus sign would contradict the focus the same result reports.
+What remains a convention rather than a check is which physical bend `R > 0`
+names; the section on the bending-radius sign states it.
 
 ## Validation boundary
 
@@ -136,9 +212,23 @@ bounded solver and full-enrichment concurrency with a finite queue wait, and a
 32-entry cache keyed by scientific inputs. Bragg uses XOP's multilamellar
 bent-crystal model; Laue uses its Penning–Polder model.
 In XOP's convention,
-symmetric Bragg maps to a 0° plane/surface angle and symmetric Laue maps to 90°.
-The physical crystal cut is independent of the selected upper/lower diffraction
-branch.
+symmetric Bragg maps to a 0° plane/surface angle and symmetric Laue maps to 90°,
+and the sign of XOP's angle selects the grazing beam: `diff_pat` reports the
+incident direction cosine |Γ0| = |sin(θ + α_X)| in both geometries, so a
+positive Bragg α_X makes the exit beam grazing.
+
+The application's asymmetry angle is a signed lab-frame rotation, so the lower
+branch is the mirror image of the upper branch with the opposite cut. In Bragg
+the upper branch enters at θ + α and leaves at θ − α, the lower branch enters
+at θ − α and leaves at θ + α; in Laue the upper branch has γ0 = cos(α + θ),
+γh = cos(α − θ) and the lower branch the reverse. With s = +1 for upper and
+−1 for lower, XOP therefore receives s·α for Bragg and 90° + s·α for Laue
+(the crystalpy fallback uses the same convention). A mapping that ignores the
+branch models the mirrored cut: the incident-angle acceptance then scales by
+|b| = sin(θ + α)/sin(θ − α) instead of its inverse, a factor of 5.5 for
+Si(111) at 8 keV with α = 10°. The opt-in XOP tests read Γ0 and Γh back from
+`diff_pat.par` for all four geometry/branch combinations and check that each
+lower-branch setup reproduces the crystal width of its mirrored upper setup.
 
 The current elasticity mapping retains the legacy isotropic Poisson ratio 0.22,
 an effectively flat sagittal radius, and the meridional radius magnitude. The
@@ -166,6 +256,11 @@ reaches either scan end, the scan is doubled and XOP is rerun, up to ±20000 µr
 and within a 15-second rerun budget, instead of replacing the bent-crystal
 response with the flat-crystal fallback.
 Wider scans keep 10001 samples, so their spacing grows with the response width.
+A `diff_pat` profile containing any non-finite row counts as a failed run,
+as does a non-finite crystalpy fallback curve. XOP writes NaN rows for some
+thick, weakly bent asymmetric Bragg cuts (for example Si(111) at 8 keV,
+α = −10°, 500 µm, R = 100 m), and skipping those rows joined the profile
+across the gap and reported a principal lobe about five times too narrow.
 The JSON plotting curve is evenly sampled to at most 2501 points for responsive
 Plotly interaction and reports both its displayed and source sample counts.
 Source and pixel response functions are applied as zero-padded linear
@@ -176,7 +271,7 @@ both branches against a 40001-point real XOP scan, independently constructed
 response kernels, direct linear convolution and half-height interpolation
 (relative tolerance 1e-4). The test requires XOP, so a fallback cannot silently
 pass. It validates numerical propagation of the corrected detector term;
-it does not independently certify the existing branch-to-XOP cut mapping.
+the branch-to-XOP cut mapping is checked separately, as described above.
 
 Production pins XOPPY 1.0.53, xraylib 4.2.0, crystalpy 0.0.25, and six 1.17.0.
 The response model string also records the solver versions used at runtime. Reference fixtures

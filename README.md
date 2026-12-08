@@ -32,7 +32,8 @@ regression tests; these checks do not constitute experimental validation.
 - The original Notebook calculator remains available as migration and research
   context; new web code does not import its widgets or file-writing workflow.
 
-The scientific contract and unresolved Laue sign convention are documented in
+The scientific contract, including the bending-radius sign convention and the
+ray-trace check of the Laue span sign, is documented in
 [`docs/SCIENTIFIC_MODEL.md`](docs/SCIENTIFIC_MODEL.md).
 
 ## Run locally
@@ -147,10 +148,13 @@ Pytest discovery is restricted to `tests/`, so the archived sample project and
 its optional scientific dependencies are not collected.
 
 The characterization suite preserves representative Bragg and Laue results
-from `dxas_core.py`, except the corrected asymmetric Bragg exit projection.
-Independent vector tests cover that correction, upper/lower branches, signed
-radii, asymmetry domains and image inversion. Frontend tests include mounted
-React recovery flows, canceled/stale requests and automatic/manual thickness.
+from `dxas_core.py`, except the corrected asymmetric Bragg exit projection and
+the Laue detector plane. Independent vector tests cover those corrections,
+upper/lower branches, signed radii, asymmetry domains and image inversion, and
+an independent ray trace of the bent crystal (`tests/test_ray_trace_oracle.py`)
+checks the focus, footprint, energy span and detector width of every branch.
+Frontend tests include mounted React recovery flows, canceled/stale requests
+and automatic/manual thickness.
 
 ## API
 
@@ -185,8 +189,9 @@ are retried on the next request. Scalar metrics retain the
 full 10001-point solver resolution while Plotly receives at most 2501 evenly
 sampled display points. The complete enrichment path has bounded concurrency,
 and response convolution uses NumPy FFTs. Source size is interpreted as a spatial FWHM in the
-dispersive plane; detector sampling is modeled as a one-pixel top-hat response,
-not as a Gaussian detector FWHM.
+dispersive plane and carried through the bent crystal to the detector pixel, so
+it depends on `p`, `q`, `R` and the cut, not on `p` alone; detector sampling is
+modeled as a one-pixel top-hat response, not as a Gaussian detector FWHM.
 
 The reported total is therefore a model estimate rather than a measured
 instrument line-spread function. In particular, the Laue estimate does not add

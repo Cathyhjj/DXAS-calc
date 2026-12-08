@@ -1527,7 +1527,7 @@ export function App() {
                   onChange={(value) => handleFieldChange("bending_radius_m", value)}
                   step="0.1"
                   error={fieldErrors.bending_radius_m}
-                  hint="Positive and negative radii represent opposite curvature orientations; zero is invalid."
+                  hint="R > 0 is concave to the beam for Bragg upper (convex for the mirrored lower branch) and gives a real focus in Laue; zero is invalid."
                 />
                 <FieldControl
                   id="asymmetry-angle"

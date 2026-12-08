@@ -20,7 +20,7 @@ from .models import (
 ANGSTROM_KEV = 12.3984428
 _LATTICE_CONSTANT_ANGSTROM = {
     Material.SI: 5.431,
-    Material.GE: 5.65,
+    Material.GE: 5.65735,
 }
 _ABS_TOL = 1.0e-12
 _MAX_ABS_MILLER_INDEX = 10_000
@@ -287,11 +287,29 @@ def _near_zero(value: float, scale: float = 1.0) -> bool:
     return abs(value) <= _ABS_TOL * max(1.0, abs(scale))
 
 
+def focus_numerator(
+    geometry: GeometryType, condition: Condition, theta_rad: float, asymmetry_rad: float
+) -> float:
+    """Numerator ``N`` of the geometric focus ``f = N / (2/R -/+ ... / p)``.
+
+    ``sin(s*theta - alpha)`` for Bragg and ``cos(alpha - s*theta)`` for Laue,
+    with ``s = +1`` upper and ``-1`` lower.  ``R*N`` is the distance at which a
+    pixel's energy no longer depends on where in the source a ray started, so
+    the source-size term reads the same cut as the focus through this helper.
+    """
+
+    signed_theta = theta_rad if Condition(condition) is Condition.UPPER else -theta_rad
+    if GeometryType(geometry) is GeometryType.BRAGG:
+        return math.sin(signed_theta - asymmetry_rad)
+    return math.cos(asymmetry_rad - signed_theta)
+
+
 def calculate(config: DXASConfig) -> CalculationResult:
     """Calculate DXAS outputs without mutating input or external state.
 
     The equations retain the legacy model, with the asymmetric Bragg exit
-    projection corrected to the detector plane normal to the outgoing ray.
+    projection and the Laue detector width both taken on the detector plane
+    normal to the outgoing ray.
     Fields with explicit signed companions expose absolute display magnitudes
     alongside legacy signs.  Geometric focus retains its signed distance and
     also exposes the real/virtual classification through ``focus_kind``.
@@ -439,8 +457,10 @@ def calculate(config: DXASConfig) -> CalculationResult:
             divergence_rad - footprint_signed_m / bending_radius_m
         )
     else:
-        # Deliberately preserved from dxas_core.py.  See the assumption added
-        # below: the Laue sign convention still needs experimental validation.
+        # The plus sign is the legacy one, and it is right for this radius
+        # convention: Laue curves the opposite way to Bragg in the diagram's
+        # frame, so the same radius that sets the focus below adds footprint / R
+        # here.  tests/test_ray_trace_oracle.py traces both together.
         effective_angular_signed_rad = (
             divergence_rad + footprint_signed_m / bending_radius_m
         )
@@ -456,15 +476,14 @@ def calculate(config: DXASConfig) -> CalculationResult:
     )
 
     signed_theta = theta0 if condition is Condition.UPPER else -theta0
+    numerator = focus_numerator(geometry, condition, theta0, asymmetry_rad)
     if geometry is GeometryType.BRAGG:
-        focus_numerator = math.sin(signed_theta - asymmetry_rad)
         first_denominator_term = 2.0 / bending_radius_m
         second_denominator_term = (
             math.sin(signed_theta + asymmetry_rad) / source_distance_m
         )
         focus_denominator = first_denominator_term - second_denominator_term
     else:
-        focus_numerator = math.cos(asymmetry_rad - signed_theta)
         first_denominator_term = 2.0 / bending_radius_m
         second_denominator_term = (
             math.cos(asymmetry_rad + signed_theta) / source_distance_m
@@ -479,7 +498,7 @@ def calculate(config: DXASConfig) -> CalculationResult:
             "bending_radius_m",
         )
     signed_focus_m = _finite_result(
-        focus_numerator / focus_denominator,
+        numerator / focus_denominator,
         "bending_radius_m",
         "Geometric focus",
     )
@@ -504,17 +523,12 @@ def calculate(config: DXASConfig) -> CalculationResult:
             detector_magnification * footprint_signed_m * exit_projection
         )
     else:
-        laue_projection = math.cos(2.0 * theta0)
-        if _near_zero(laue_projection):
-            _raise_singularity(
-                "singular_laue_projection",
-                "Laue detector projection is singular at cos(2 theta) = 0.",
-                "energy_kev",
-            )
+        # The same detector plane as Bragg: normal to the outgoing ray, as the
+        # workbench draws it.  The legacy extra 1/cos(2 theta) projected onto
+        # a plane normal to the incident beam instead (the legacy notebook
+        # then divided by cos(2 theta) a second time for its vertical size).
         exit_size_signed_m = (
-            math.cos(asymmetry_rad - signed_theta)
-            / laue_projection
-            * footprint_signed_m
+            math.cos(asymmetry_rad - signed_theta) * footprint_signed_m
         )
         detector_width_signed_m = detector_magnification * exit_size_signed_m
 
@@ -586,7 +600,10 @@ def calculate(config: DXASConfig) -> CalculationResult:
         )
     else:
         assumptions.append(
-            "Laue bent-crystal angular span follows the legacy plus formula: divergence + footprint / radius; this sign convention has not been experimentally finalized."
+            "Laue detector width is projected perpendicular to the outgoing ray, the same detector orientation as Bragg."
+        )
+        assumptions.append(
+            "Laue bent-crystal angular span is divergence + footprint / radius. With this radius sign, which gives a real focus for R > 0 on both Laue branches, a ray trace of the bent crystal confirms the plus sign."
         )
 
     result = CalculationResult(

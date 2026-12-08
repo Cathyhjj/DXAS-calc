@@ -98,29 +98,38 @@ class ResolutionCombinationTests(unittest.TestCase):
 
 
 class XopConventionMappingTests(unittest.TestCase):
-    def test_bragg_uses_the_application_asymmetry_angle_directly(self) -> None:
-        self.assertAlmostEqual(
-            xop_asymmetry_angle_deg(GeometryType.BRAGG, 7.25),
-            7.25,
-        )
-        self.assertAlmostEqual(
-            xop_asymmetry_angle_deg(GeometryType.BRAGG, -3.0),
-            -3.0,
-        )
+    def test_symmetric_cuts_map_to_zero_and_ninety_degrees_on_both_branches(self) -> None:
+        for condition in ("upper", "lower"):
+            with self.subTest(condition=condition):
+                self.assertEqual(xop_asymmetry_angle_deg(GeometryType.BRAGG, 0.0, condition), 0.0)
+                self.assertEqual(xop_asymmetry_angle_deg(GeometryType.LAUE, 0.0, condition), 90.0)
 
-    def test_symmetric_laue_maps_to_ninety_degrees_in_xop(self) -> None:
-        self.assertAlmostEqual(
-            xop_asymmetry_angle_deg(GeometryType.LAUE, 0.0),
-            90.0,
-        )
-        self.assertAlmostEqual(
-            xop_asymmetry_angle_deg(GeometryType.LAUE, 7.25),
-            82.75,
-        )
-        self.assertAlmostEqual(
-            xop_asymmetry_angle_deg(GeometryType.LAUE, -3.0),
-            93.0,
-        )
+    def test_lower_branch_mirrors_the_cut(self) -> None:
+        self.assertAlmostEqual(xop_asymmetry_angle_deg(GeometryType.BRAGG, 7.25, "upper"), 7.25)
+        self.assertAlmostEqual(xop_asymmetry_angle_deg(GeometryType.BRAGG, 7.25, "lower"), -7.25)
+        self.assertAlmostEqual(xop_asymmetry_angle_deg(GeometryType.LAUE, 7.25, "upper"), 97.25)
+        self.assertAlmostEqual(xop_asymmetry_angle_deg(GeometryType.LAUE, 7.25, "lower"), 82.75)
+        with self.assertRaises(ValueError):
+            xop_asymmetry_angle_deg(GeometryType.BRAGG, 7.25, "sideways")
+
+    def test_xop_incident_cosine_matches_the_drawn_crystal_rotation(self) -> None:
+        # diff_pat reports |Gamma0| = |sin(theta + alpha_X)| (checked against
+        # its diff_pat.par output).  The geometry's incident glancing angle to
+        # the surface is the crystal rotation, so both must give the same
+        # incident direction cosine; otherwise XOP models the mirrored cut.
+        for geometry in ("bragg", "laue"):
+            for condition in ("upper", "lower"):
+                for alpha in (-9.0, -4.0, 4.0, 9.0):
+                    with self.subTest(geometry=geometry, condition=condition, alpha=alpha):
+                        config = DXASConfig(geometry=geometry, condition=condition, asymmetry_angle_deg=alpha)
+                        result = calculate(config)
+                        theta = math.radians(result.bragg_angle_deg)
+                        xop_alpha = math.radians(xop_asymmetry_angle_deg(geometry, alpha, condition))
+                        self.assertAlmostEqual(
+                            abs(math.sin(theta + xop_alpha)),
+                            abs(math.sin(math.radians(result.crystal_rotation_deg))),
+                            places=12,
+                        )
 
 
 class SourceSizeResolutionTests(unittest.TestCase):
@@ -131,46 +140,52 @@ class SourceSizeResolutionTests(unittest.TestCase):
             source_size_um=1.5,
         )
 
-    def test_matches_angular_source_fwhm_dispersion_with_explicit_units(self) -> None:
-        bragg_angle_deg = 14.308610318658809
-        source_angle_rad = 1.5e-6 / 1.2
-        expected_ev = (
-            8000.0
-            * source_angle_rad
-            / math.tan(math.radians(bragg_angle_deg))
-        )
+    def source_ev(self, config: DXASConfig) -> float:
+        return source_size_resolution_ev_fwhm(config, calculate(config))
 
-        self.assertAlmostEqual(
-            source_size_resolution_ev_fwhm(self.config, bragg_angle_deg),
-            expected_ev,
-            places=12,
+    @staticmethod
+    def dispersion_ev(config: DXASConfig, angle_rad: float) -> float:
+        theta = math.radians(calculate(config).bragg_angle_deg)
+        return config.energy_kev * 1000.0 * angle_rad / math.tan(theta)
+
+    def test_flat_symmetric_crystal_sees_the_source_from_its_image(self) -> None:
+        # A flat Bragg crystal images the source at -p, so a pixel q beyond
+        # the crystal sees it across source / (p + q), the textbook limit.  A
+        # flat symmetric Laue crystal instead brings the fan to a real focus at
+        # q = p, so the same pixel sees it across source / |p - q|.
+        q = self.config.detector_distance_m
+        for geometry, distance in (("bragg", 1.2 + q), ("laue", abs(1.2 - q))):
+            config = replace(self.config, geometry=geometry, bending_radius_m=1.0e7)
+            expected = self.dispersion_ev(config, 1.5e-6 / distance)
+            with self.subTest(geometry=geometry):
+                self.assertAlmostEqual(self.source_ev(config), expected, delta=1e-5 * expected)
+
+    def test_detector_on_the_crystal_sees_the_source_over_p(self) -> None:
+        # The former source / p term is this limit of the bent-crystal one.
+        config = replace(self.config, detector_distance_m=1.0e-7)
+        expected = self.dispersion_ev(config, 1.5e-6 / 1.2)
+        self.assertAlmostEqual(self.source_ev(config), expected, delta=1e-5 * expected)
+
+    def test_vanishes_where_the_detector_reaches_r_sin_theta(self) -> None:
+        # Symmetric Bragg upper: N = sin(theta).  At q = R sin(theta) each
+        # pixel takes one energy whichever source point the ray came from.
+        theta = math.radians(calculate(self.config).bragg_angle_deg)
+        config = replace(
+            self.config,
+            bending_radius_m=2.0,
+            detector_distance_m=2.0 * math.sin(theta),
         )
+        self.assertLess(self.source_ev(config), 1e-12)
+        self.assertGreater(self.source_ev(replace(config, detector_distance_m=0.3)), 1e-3)
 
     def test_zero_source_size_is_the_point_source_limit(self) -> None:
-        self.assertEqual(
-            source_size_resolution_ev_fwhm(
-                replace(self.config, source_size_um=0.0),
-                14.308610318658809,
-            ),
-            0.0,
-        )
+        self.assertEqual(self.source_ev(replace(self.config, source_size_um=0.0)), 0.0)
 
-    def test_scales_with_source_size_and_inverse_source_distance(self) -> None:
-        base = source_size_resolution_ev_fwhm(
-            self.config,
-            14.308610318658809,
+    def test_scales_linearly_with_source_size(self) -> None:
+        base = self.source_ev(self.config)
+        self.assertAlmostEqual(
+            self.source_ev(replace(self.config, source_size_um=3.0)), 2.0 * base, places=12
         )
-        twice_size = source_size_resolution_ev_fwhm(
-            replace(self.config, source_size_um=3.0),
-            14.308610318658809,
-        )
-        twice_distance = source_size_resolution_ev_fwhm(
-            replace(self.config, source_distance_m=2.4),
-            14.308610318658809,
-        )
-
-        self.assertAlmostEqual(twice_size, 2.0 * base, places=12)
-        self.assertAlmostEqual(twice_distance, 0.5 * base, places=12)
 
     def test_finite_inputs_cannot_return_nonfinite_energy_resolution(self) -> None:
         extreme = replace(
@@ -179,7 +194,7 @@ class SourceSizeResolutionTests(unittest.TestCase):
             source_distance_m=0.01,
         )
         with self.assertRaisesRegex(ValueError, "source-size energy resolution"):
-            source_size_resolution_ev_fwhm(extreme, 14.308610318658809)
+            source_size_resolution_ev_fwhm(extreme, calculate(replace(extreme, source_size_um=1.5)))
 
 
 class ResolutionEnrichmentTests(unittest.TestCase):
@@ -243,7 +258,7 @@ class ResolutionEnrichmentTests(unittest.TestCase):
 
     def test_finite_source_broadens_total_but_not_crystal_intrinsic_width(self) -> None:
         point_config = DXASConfig(source_size_um=0.0)
-        finite_config = replace(point_config, source_size_um=15.0)
+        finite_config = replace(point_config, source_size_um=100.0)
         point = enrich_with_intrinsic_resolution(
             point_config,
             calculate(point_config),
@@ -402,6 +417,75 @@ class XopReferenceIntegrationTests(unittest.TestCase):
                     self.assertTrue(math.isclose(actual.total_resolution_ev_fwhm, expected, rel_tol=1e-4),
                                     f"Production FWHM {actual.total_resolution_ev_fwhm} != independent {expected}")
 
+    def test_diff_pat_reports_the_incident_and_exit_cosines_the_geometry_draws(self) -> None:
+        import re
+        import subprocess
+        import tempfile
+
+        import xraylib
+        from xoppylib.crystals.tools import bragg_calc2
+        from xoppylib.xoppy_util import locations
+
+        executable = Path(locations.home_bin()) / "diff_pat"
+        for geometry, index in (("bragg", 0), ("laue", 1)):
+            for condition in ("upper", "lower"):
+                with self.subTest(geometry=geometry, condition=condition):
+                    config = DXASConfig(geometry=geometry, condition=condition, asymmetry_angle_deg=8.0)
+                    result = calculate(config)
+                    theta = math.radians(result.bragg_angle_deg)
+                    alpha = math.radians(config.asymmetry_angle_deg)
+                    branch = 1.0 if condition == "upper" else -1.0
+                    if geometry == "bragg":
+                        incident, exit_ = math.sin(theta + branch * alpha), math.sin(theta - branch * alpha)
+                    else:
+                        incident, exit_ = math.cos(alpha + branch * theta), math.cos(alpha - branch * theta)
+                    with tempfile.TemporaryDirectory() as directory:
+                        bragg_calc2(descriptor="Si", hh=1, kk=1, ll=1, temper=1.0, emin=7900.0,
+                                    emax=8100.0, estep=1.0, ANISO_SEL=0,
+                                    fileout=str(Path(directory) / "xcrystal.bra"),
+                                    material_constants_library=xraylib, verbose=False)
+                        subprocess.run(
+                            [str(executable)],
+                            input=reflectivity_module._xop_input(
+                                geometry_index=index,
+                                thickness_um=config.crystal_thickness_um,
+                                asymmetry_angle_deg=xop_asymmetry_angle_deg(geometry, 8.0, condition),
+                                energy_ev=8000.0,
+                                scan_half_width_urad=200.0,
+                                radius_m=config.bending_radius_m,
+                            ),
+                            text=True, cwd=directory, capture_output=True, timeout=30, check=True,
+                        )
+                        report = (Path(directory) / "diff_pat.par").read_text(errors="replace")
+                    gamma0 = float(re.search(r"Gamma0 =.*?=\s*(\S+)", report).group(1))
+                    gamma_h = float(re.search(r"GammaH =.*?=\s*(\S+)", report).group(1))
+                    self.assertAlmostEqual(abs(gamma0), incident, places=3)
+                    self.assertAlmostEqual(abs(gamma_h), exit_, places=3)
+
+    def test_lower_branch_crystal_width_equals_its_mirrored_upper_setup(self) -> None:
+        # Bragg lower (alpha, R) is the mirror of upper (-alpha, -R) and Laue
+        # lower (alpha, R) of upper (-alpha, R): same footprint, focus and
+        # spans, so the crystal response width must match too.
+        pairs = (
+            ({"condition": "lower", "asymmetry_angle_deg": 10.0, "bending_radius_m": 2.0},
+             {"condition": "upper", "asymmetry_angle_deg": -10.0, "bending_radius_m": -2.0}),
+            ({"geometry": "laue", "condition": "lower", "asymmetry_angle_deg": 15.0,
+              "bending_radius_m": 2.0, "crystal_thickness_um": 300.0},
+             {"geometry": "laue", "condition": "upper", "asymmetry_angle_deg": -15.0,
+              "bending_radius_m": 2.0, "crystal_thickness_um": 300.0}),
+        )
+        for lower, upper in pairs:
+            with self.subTest(lower=lower):
+                reflectivity_module._solve_cached.cache_clear()
+                results = []
+                for overrides in (lower, upper):
+                    config = DXASConfig.from_mapping(overrides)
+                    results.append(enrich_with_intrinsic_resolution(config, calculate(config)))
+                self.assertIn("xop", results[0].reflectivity_model.lower())
+                self.assertAlmostEqual(results[0].crystal_footprint_mm, results[1].crystal_footprint_mm, places=9)
+                self.assertTrue(math.isclose(results[0].crystal_intrinsic_resolution_ev_fwhm,
+                                             results[1].crystal_intrinsic_resolution_ev_fwhm, rel_tol=1e-9))
+
     def test_profiles_broader_than_the_initial_scan_still_use_xop(self) -> None:
         # Penetration through 200 um at 30 keV and grazing incidence at
         # alpha=-13.5 deg both clip the initial t/R scan window.
@@ -483,7 +567,7 @@ class XopScanWindowTests(unittest.TestCase):
     def tearDown(self) -> None:
         reflectivity_module._solve_cached.cache_clear()
 
-    def solve_with_synthetic_profile(self, fwhm_urad: float, fallback=None):
+    def solve_with_synthetic_profile(self, fwhm_urad: float, fallback=None, nan_within_urad=None):
         sigma_urad = fwhm_urad / (2.0 * math.sqrt(2.0 * math.log(2.0)))
         scans = []
 
@@ -495,6 +579,8 @@ class XopScanWindowTests(unittest.TestCase):
             for index in range(points):
                 angle = low + (high - low) * index / (points - 1)
                 value = math.exp(-0.5 * (angle / sigma_urad) ** 2)
+                if nan_within_urad is not None and abs(angle) < nan_within_urad:
+                    value = math.nan
                 rows.append(f"{angle:.9g} 0 0 0 0 {value:.12g} {value:.12g}")
             (Path(cwd) / "diff_pat.dat").write_text("\n".join(rows) + "\n")
             return mock.Mock(returncode=0, stdout="", stderr="")
@@ -553,6 +639,71 @@ class XopScanWindowTests(unittest.TestCase):
 
         self.assertEqual(solution.model, "crystalpy flat fallback")
         self.assertEqual(scans, [(-500.0, 500.0)])
+
+
+    def test_non_finite_rows_fail_the_xop_run_instead_of_being_skipped(self) -> None:
+        # diff_pat writes NaN rows for some thick, nearly flat asymmetric
+        # Bragg cuts. Skipping them joins the profile across the gap and
+        # reports a far narrower lobe, so the run must count as failed.
+        fallback = ReflectivitySolution(
+            energy_offset_ev=(-1.0, 0.0, 1.0),
+            sigma=(0.0, 1.0, 0.0),
+            pi=(0.0, 1.0, 0.0),
+            selected=(0.0, 1.0, 0.0),
+            model="crystalpy flat fallback",
+        )
+        solution, scans, _angle = self.solve_with_synthetic_profile(
+            100.0, fallback, nan_within_urad=20.0
+        )
+
+        self.assertEqual(solution.model, "crystalpy flat fallback")
+        self.assertEqual(len(scans), 1)
+
+
+@unittest.skipUnless(
+    importlib.util.find_spec("crystalpy") is not None,
+    "crystalpy is required to exercise the flat-crystal fallback",
+)
+@unittest.skipUnless(
+    importlib.util.find_spec("xraylib") is not None,
+    "xraylib supplies the lattice constants the reflectivity solver uses",
+)
+class LatticeConstantTests(unittest.TestCase):
+    def test_geometry_and_reflectivity_use_the_same_crystal(self) -> None:
+        # The Bragg angle, footprint and focus come from the calculator's own
+        # lattice constants; the XOP/crystalpy profile comes from xraylib's.
+        # Ge was 5.65 A against xraylib's 5.65735 A, a 0.13 % d-spacing gap
+        # that moved Ge Bragg angles by 0.007-0.04 degrees (10-26 eV, 8-20 keV).
+        import xraylib
+
+        from dxascalc.calculator import _LATTICE_CONSTANT_ANGSTROM
+        from dxascalc.models import Material
+
+        ge = xraylib.Crystal_GetCrystal("Ge")["a"]
+        self.assertAlmostEqual(_LATTICE_CONSTANT_ANGSTROM[Material.GE], ge, delta=1e-5)
+        # Si keeps 5.431 A, within 0.0004 A of xraylib's 5.4307 A and of the
+        # CODATA 2018 value 5.431020511 A; that gap moves Si(111) at 8 keV by
+        # under 0.001 degrees.
+        si = xraylib.Crystal_GetCrystal("Si")["a"]
+        self.assertAlmostEqual(_LATTICE_CONSTANT_ANGSTROM[Material.SI], si, delta=4e-4)
+
+
+class CrystalpyFallbackTests(unittest.TestCase):
+    def test_overflowing_fallback_curve_is_rejected_not_zeroed(self) -> None:
+        points = 101
+        deviations = [(index - 50) * 1.0e-6 for index in range(points)]
+        intensity = [math.exp(-0.5 * (value / 10.0e-6) ** 2) for value in deviations]
+        intensity[45:56] = [math.nan] * 11
+        fake = mock.Mock(return_value=({"intensityS": intensity, "intensityP": intensity}, None, deviations))
+        with mock.patch("crystalpy.util.calc_xcrystal.calc_xcrystal_angular_scan", fake):
+            with self.assertRaises(reflectivity_module.ReflectivityUnavailableError):
+                reflectivity_module._solve_with_crystalpy(
+                    material="Si", h=1, k=1, l=1, energy_ev=8000.0, geometry="bragg",
+                    asymmetry_angle_deg=-10.0, condition="upper", thickness_um=1000.0,
+                    radius_m=1.0e4, polarization="sigma", bragg_angle_deg=14.3,
+                    primary_error=reflectivity_module.ReflectivityUnavailableError("XOP failed"),
+                )
+        fake.assert_called_once()
 
 
 class ReflectivityResourceBoundTests(unittest.TestCase):
