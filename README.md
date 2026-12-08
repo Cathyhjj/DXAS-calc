@@ -32,7 +32,8 @@ regression tests; these checks do not constitute experimental validation.
 - The original Notebook calculator remains available as migration and research
   context; new web code does not import its widgets or file-writing workflow.
 
-The scientific contract and unresolved Laue sign convention are documented in
+The scientific contract, including the bending-radius sign convention and the
+ray-trace check of the Laue span sign, is documented in
 [`docs/SCIENTIFIC_MODEL.md`](docs/SCIENTIFIC_MODEL.md).
 
 ## Run locally

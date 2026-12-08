@@ -457,8 +457,10 @@ def calculate(config: DXASConfig) -> CalculationResult:
             divergence_rad - footprint_signed_m / bending_radius_m
         )
     else:
-        # Deliberately preserved from dxas_core.py.  See the assumption added
-        # below: the Laue sign convention still needs experimental validation.
+        # The plus sign is the legacy one, and it is right for this radius
+        # convention: Laue curves the opposite way to Bragg in the diagram's
+        # frame, so the same radius that sets the focus below adds footprint / R
+        # here.  tests/test_ray_trace_oracle.py traces both together.
         effective_angular_signed_rad = (
             divergence_rad + footprint_signed_m / bending_radius_m
         )
@@ -601,7 +603,7 @@ def calculate(config: DXASConfig) -> CalculationResult:
             "Laue detector width is projected perpendicular to the outgoing ray, the same detector orientation as Bragg."
         )
         assumptions.append(
-            "Laue bent-crystal angular span follows the legacy plus formula: divergence + footprint / radius; this sign convention has not been experimentally finalized."
+            "Laue bent-crystal angular span is divergence + footprint / radius. With this radius sign, which gives a real focus for R > 0 on both Laue branches, a ray trace of the bent crystal confirms the plus sign."
         )
 
     result = CalculationResult(

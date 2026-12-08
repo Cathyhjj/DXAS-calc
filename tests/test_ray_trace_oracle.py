@@ -249,6 +249,24 @@ class RayTraceOracleTests(unittest.TestCase):
                   / math.tan(math.radians(result.bragg_angle_deg)))
         self.assertGreater(former / source_size_resolution_ev_fwhm(config, result), 1.9)
 
+    def test_lower_branch_is_the_mirror_image_the_radius_sign_doc_states(self):
+        # Bragg lower (alpha, R) mirrors Bragg upper (-alpha, -R); Laue lower
+        # (alpha, R) mirrors Laue upper (-alpha, R).
+        fields = ("geometric_focus_m", "crystal_footprint_mm", "bent_energy_span_ev",
+                  "detector_beam_width_mm", "detector_sampling_ev_per_pixel")
+        for geometry, radius_sign in (("bragg", -1.0), ("laue", 1.0)):
+            for alpha in (-6.0, 0.0, 6.0):
+                for radius in (-3.0, 1.5, 12.0):
+                    lower = calculate(DXASConfig(geometry=geometry, condition="lower",
+                                                 asymmetry_angle_deg=alpha, bending_radius_m=radius))
+                    upper = calculate(DXASConfig(geometry=geometry, condition="upper",
+                                                 asymmetry_angle_deg=-alpha,
+                                                 bending_radius_m=radius_sign * radius))
+                    with self.subTest(geometry=geometry, alpha=alpha, radius=radius):
+                        for field in fields:
+                            self.assertAlmostEqual(getattr(lower, field), getattr(upper, field),
+                                                   delta=1e-9 * max(1.0, abs(getattr(upper, field))))
+
     def test_the_bend_widens_or_narrows_the_span_as_the_trace_does(self):
         # This is what settles the Laue "divergence + footprint / R" sign: the
         # trace widens or narrows each branch exactly as the closed form does.

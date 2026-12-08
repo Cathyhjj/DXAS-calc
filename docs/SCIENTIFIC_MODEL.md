@@ -51,6 +51,19 @@ The sign of the bending radius is part of the model and must not be discarded:
 The previous Streamlit form rejected negative radii even though the original
 Notebook calculator used them. That regression is intentionally removed.
 
+The sign is a curvature in the diagram's frame, the same on both branches:
+
+- Bragg upper: `R > 0` is concave toward the beam (a focusing bend, with a real
+  focus once `R < 2 p / sin(theta + alpha)`);
+- Bragg lower: the diagram is the mirror image, so the same `R > 0` is convex to
+  its beam and the focus is virtual; `R < 0` is the focusing bend there;
+- Laue, either branch: `R > 0` gives a real focus.
+
+A Bragg lower result with radius `R` and asymmetry `alpha` therefore equals the
+upper result with `-R` and `-alpha`; a Laue lower result equals the upper one
+with `-alpha` and the same `R`. The ray trace checks these orientations through
+the focus and the sign of the bend's effect on the energy span.
+
 ## Focus and image orientation
 
 `geometric_focus_m` is signed. A positive focus is on the outgoing-beam side;
@@ -106,7 +119,7 @@ and includes a specific warning. It does not substitute zero or infer a total
 from the remaining terms. Responses are encoded as strict JSON without
 non-finite numeric literals.
 
-## Legacy compatibility and unresolved assumptions
+## Legacy compatibility and resolved assumptions
 
 The refactored geometry retains the `dxas_core.py` numerical baseline except
 for the corrected asymmetric Bragg detector projection and the Laue detector
@@ -148,16 +161,20 @@ normal to the outgoing ray and the legacy width only on the plane normal to the
 incident ray. Symmetric and asymmetric Laue widths, detector sampling and the
 convolved total resolution all change by that factor.
 
-In particular, the Laue bent-span equation currently uses
+The Laue bent-span equation keeps the legacy plus sign,
 
 ```text
 effective divergence = divergence + footprint / bending radius
 ```
 
-because that is the executable legacy behavior. A nearby legacy comment says it
-may need a minus sign. This convention remains explicit in every Laue result's
-assumptions until it is resolved against trusted experimental or literature
-reference cases.
+A legacy comment suggested it might need a minus sign. It does not: the sign
+of `footprint / R` only has meaning together with the radius convention the
+focus equation uses, and a ray trace of the bent crystal
+(`tests/test_ray_trace_oracle.py`), with the curvature that reproduces the Laue
+focus on every branch, also reproduces this span, sign and magnitude, on both
+Laue branches. A minus sign would contradict the focus the same result reports.
+What remains a convention rather than a check is which physical bend `R > 0`
+names; the section on the bending-radius sign states it.
 
 ## Validation boundary
 
