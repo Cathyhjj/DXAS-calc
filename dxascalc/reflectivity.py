@@ -28,6 +28,7 @@ import numpy as np
 from .models import (
     CalculationIssue,
     CalculationResult,
+    Condition,
     DXASConfig,
     GeometryType,
     Material,
@@ -202,22 +203,41 @@ def combine_resolution_fwhm(*terms_ev: float) -> float:
 
 
 def xop_asymmetry_angle_deg(
-    geometry: GeometryType | str, app_asymmetry_angle_deg: float
+    geometry: GeometryType | str,
+    app_asymmetry_angle_deg: float,
+    condition: Condition | str,
 ) -> float:
-    """Map the app's symmetry-relative angle to XOP's surface-plane angle.
+    """Map the app's signed cut and diffraction branch to XOP's surface angle.
 
-    XOP defines asymmetry between the Bragg planes and crystal surface, making
-    symmetric Bragg 0 degrees and symmetric Laue 90 degrees.  The app uses zero
-    as the symmetric setting in both geometries.
+    XOP measures asymmetry between the Bragg planes and the crystal surface,
+    with symmetric Bragg at 0 degrees and symmetric Laue at 90 degrees.  Its
+    sign selects which beam is grazing: diff_pat reports the incident
+    direction cosine |Gamma0| = |sin(theta + alpha_X)| in both geometries, so
+    a positive Bragg alpha_X makes the exit beam grazing.
+
+    The app's angle is a signed lab-frame rotation, so the lower branch is the
+    mirror image of the upper branch with the opposite cut: in Bragg the upper
+    branch enters at theta + alpha and the lower at theta - alpha, and in Laue
+    the upper branch has gamma0 = cos(alpha + theta) and the lower
+    cos(alpha - theta).  With s = +1 (upper) or -1 (lower), XOP therefore
+    receives s*alpha for Bragg and 90 + s*alpha for Laue.
     """
 
     angle = _finite_float(app_asymmetry_angle_deg, "asymmetry angle")
     value = geometry.value if isinstance(geometry, GeometryType) else str(geometry)
     value = value.strip().lower()
+    branch = condition.value if isinstance(condition, Condition) else str(condition)
+    branch = branch.strip().lower()
+    if branch == Condition.UPPER.value:
+        sign = 1.0
+    elif branch == Condition.LOWER.value:
+        sign = -1.0
+    else:
+        raise ValueError("condition must be 'upper' or 'lower'")
     if value == GeometryType.BRAGG.value:
-        return angle
+        return sign * angle
     if value == GeometryType.LAUE.value:
-        return 90.0 - angle
+        return 90.0 + sign * angle
     raise ValueError("geometry must be 'bragg' or 'laue'")
 
 
@@ -328,6 +348,7 @@ def _solve_with_xop(
     energy_ev: float,
     geometry: str,
     asymmetry_angle_deg: float,
+    condition: str,
     thickness_um: float,
     radius_m: float,
     polarization: str,
@@ -343,7 +364,7 @@ def _solve_with_xop(
         ) from exc
 
     geometry_index = 0 if geometry == GeometryType.BRAGG.value else 1
-    xop_angle = xop_asymmetry_angle_deg(geometry, asymmetry_angle_deg)
+    xop_angle = xop_asymmetry_angle_deg(geometry, asymmetry_angle_deg, condition)
     scan_half = _scan_half_width_urad(thickness_um, radius_m)
     executable_name = "diff_pat.exe" if platform.system() == "Windows" else "diff_pat"
     executable = Path(locations.home_bin()) / executable_name
@@ -468,6 +489,7 @@ def _solve_with_crystalpy(
     energy_ev: float,
     geometry: str,
     asymmetry_angle_deg: float,
+    condition: str,
     thickness_um: float,
     radius_m: float,
     polarization: str,
@@ -484,7 +506,7 @@ def _solve_with_crystalpy(
         ) from exc
 
     scan_half = _scan_half_width_urad(thickness_um, radius_m)
-    xop_angle = xop_asymmetry_angle_deg(geometry, asymmetry_angle_deg)
+    xop_angle = xop_asymmetry_angle_deg(geometry, asymmetry_angle_deg, condition)
     geometry_index = 0 if geometry == GeometryType.BRAGG.value else 1
     try:
         data, _setup, deviations = calc_xcrystal_angular_scan(
@@ -546,6 +568,7 @@ def _solve_cached(
     energy_ev: float,
     geometry: str,
     asymmetry_angle_deg: float,
+    condition: str,
     thickness_um: float,
     radius_m: float,
     polarization: str,
@@ -561,6 +584,7 @@ def _solve_cached(
         energy_ev=energy_ev,
         geometry=geometry,
         asymmetry_angle_deg=asymmetry_angle_deg,
+        condition=condition,
         thickness_um=thickness_um,
         radius_m=radius_m,
         polarization=polarization,
@@ -591,6 +615,11 @@ def solve_crystal_reflectivity(
         if isinstance(config.polarization, Polarization)
         else str(config.polarization).lower()
     )
+    condition = (
+        config.condition.value
+        if isinstance(config.condition, Condition)
+        else str(config.condition).lower()
+    )
     arguments = dict(
         material=material,
         h=int(config.h),
@@ -599,6 +628,7 @@ def solve_crystal_reflectivity(
         energy_ev=float(config.energy_kev) * 1000.0,
         geometry=geometry,
         asymmetry_angle_deg=float(config.asymmetry_angle_deg),
+        condition=condition,
         thickness_um=float(config.crystal_thickness_um),
         radius_m=float(config.bending_radius_m),
         polarization=polarization,
@@ -899,7 +929,7 @@ def _enrich_with_intrinsic_resolution_unbounded(
         warnings=tuple(warnings),
         assumptions=result.assumptions
         + (
-            "XOP asymmetry is measured between Bragg planes and crystal surface: symmetric Bragg maps to 0 degrees and symmetric Laue to 90 degrees; the crystal cut is independent of the upper/lower diffraction branch.",
+            "XOP asymmetry is measured between Bragg planes and crystal surface: symmetric Bragg maps to 0 degrees and symmetric Laue to 90 degrees. The lower branch mirrors the upper branch, so XOP receives s*alpha (Bragg) or 90 + s*alpha (Laue) with s = +1 upper and -1 lower, which keeps the grazing beam on the side the geometry draws.",
             "The XOP bent-crystal run uses the meridional radius magnitude, an effectively flat sagittal radius, isotropic elasticity, and Poisson ratio 0.22; radius sign mirrors the energy axis.",
             "Source size is a Gaussian spatial FWHM whose angular width is source_size / source_distance.",
             "Detector response is a one-pixel top-hat with width detector_sampling_ev_per_pixel.",

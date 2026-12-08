@@ -41,6 +41,7 @@ def direct_fine_grid_total(config, geometry_result):
             energy_ev=config.energy_kev * 1000.0,
             geometry="bragg",
             asymmetry_angle_deg=config.asymmetry_angle_deg,
+            condition=config.condition,
             thickness_um=config.crystal_thickness_um,
             radius_m=config.bending_radius_m,
             polarization="unpolarized",

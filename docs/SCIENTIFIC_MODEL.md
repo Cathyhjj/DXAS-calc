@@ -136,9 +136,23 @@ bounded solver and full-enrichment concurrency with a finite queue wait, and a
 32-entry cache keyed by scientific inputs. Bragg uses XOP's multilamellar
 bent-crystal model; Laue uses its Penning–Polder model.
 In XOP's convention,
-symmetric Bragg maps to a 0° plane/surface angle and symmetric Laue maps to 90°.
-The physical crystal cut is independent of the selected upper/lower diffraction
-branch.
+symmetric Bragg maps to a 0° plane/surface angle and symmetric Laue maps to 90°,
+and the sign of XOP's angle selects the grazing beam: `diff_pat` reports the
+incident direction cosine |Γ0| = |sin(θ + α_X)| in both geometries, so a
+positive Bragg α_X makes the exit beam grazing.
+
+The application's asymmetry angle is a signed lab-frame rotation, so the lower
+branch is the mirror image of the upper branch with the opposite cut. In Bragg
+the upper branch enters at θ + α and leaves at θ − α, the lower branch enters
+at θ − α and leaves at θ + α; in Laue the upper branch has γ0 = cos(α + θ),
+γh = cos(α − θ) and the lower branch the reverse. With s = +1 for upper and
+−1 for lower, XOP therefore receives s·α for Bragg and 90° + s·α for Laue
+(the crystalpy fallback uses the same convention). A mapping that ignores the
+branch models the mirrored cut: the incident-angle acceptance then scales by
+|b| = sin(θ + α)/sin(θ − α) instead of its inverse, a factor of 5.5 for
+Si(111) at 8 keV with α = 10°. The opt-in XOP tests read Γ0 and Γh back from
+`diff_pat.par` for all four geometry/branch combinations and check that each
+lower-branch setup reproduces the crystal width of its mirrored upper setup.
 
 The current elasticity mapping retains the legacy isotropic Poisson ratio 0.22,
 an effectively flat sagittal radius, and the meridional radius magnitude. The
@@ -176,7 +190,7 @@ both branches against a 40001-point real XOP scan, independently constructed
 response kernels, direct linear convolution and half-height interpolation
 (relative tolerance 1e-4). The test requires XOP, so a fallback cannot silently
 pass. It validates numerical propagation of the corrected detector term;
-it does not independently certify the existing branch-to-XOP cut mapping.
+the branch-to-XOP cut mapping is checked separately, as described above.
 
 Production pins XOPPY 1.0.53, xraylib 4.2.0, crystalpy 0.0.25, and six 1.17.0.
 The response model string also records the solver versions used at runtime. Reference fixtures
