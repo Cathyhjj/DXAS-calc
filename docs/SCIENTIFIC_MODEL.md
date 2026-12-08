@@ -19,7 +19,7 @@ interface boundary. Other public inputs use the units below:
 | Bending radius | m | m |
 | Asymmetry angle | degree | rad |
 | Detector pixel size | µm | m |
-| Source-size FWHM | µm | m/rad contribution |
+| Source-size FWHM | µm | m |
 | Crystal thickness | µm | cm for XOP |
 
 Results include the unit in each field name. Width-like display values are
@@ -55,6 +55,34 @@ the pure geometry result with a crystal reflectivity profile, a Gaussian
 source-size contribution, and a one-pixel detector top-hat. The reported
 `total_resolution_ev_fwhm` is the interpolated FWHM after numerical convolution
 of those three response functions.
+
+The source-size term is the spread of energies that one detector pixel
+receives from a source of finite size. A source point displaced by `delta`
+across the beam reaches a fixed pixel through a different point of the bent
+crystal, at a different glancing angle, so to first order
+
+```text
+source energy FWHM = E cot(theta) (source FWHM / p)
+                     * |1 - q / (R N)| / |1 - q / geometric_focus|
+```
+
+where `q` is the detector distance, `R` the signed bending radius and `N` the
+focus numerator, `sin(s*theta - alpha)` for Bragg and `cos(alpha - s*theta)`
+for Laue. It reduces to `source / (p + q)` for a flat Bragg crystal, to
+`source / |p - q|` for a flat symmetric Laue crystal (whose polychromatic
+focus is at `q = p`), and to `source / p` with the detector on the crystal; it
+vanishes at `q = R N` (`R sin(theta)` for symmetric Bragg), the detector
+distance at which source size stops limiting the resolution. Earlier
+versions used `source / p` everywhere, which is only that on-crystal limit:
+it overstated the source term about 2 times for the Bragg presets and 8 to 13
+times for the Laue presets, and in the beamline-scale setups checked (p = 30 m)
+it was off by factors from 0.4 to 7 in either direction.
+The legacy notebook (`DXAS_calculator.py`) has the same bent-crystal form,
+derived through a virtual source of size `source * f / p`, but with the sign of
+its `q / (R sin(theta))` term reversed. The ray trace in
+`tests/test_ray_trace_oracle.py` moves the source point and follows the energy
+that reaches one pixel; it agrees with this expression to 1e-4 over every
+traced branch, radius sign and asymmetry.
 
 The total remains a model estimate, not a measured line-spread function. The
 Laue result warns that a separate detector-space Borrmann-fan broadening term

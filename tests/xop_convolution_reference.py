@@ -65,10 +65,17 @@ def direct_fine_grid_total(config, geometry_result):
         geometry_result.bent_energy_span_ev * config.pixel_size_um
         / (1000.0 * detector_extent_mm)
     )
-    source_ev = (
+    # A source point displaced across the beam reaches a fixed pixel through
+    # another crystal point.  The signed cross product of surface and exit
+    # directions is the focus numerator N, so this restates the bent-crystal
+    # source term from vectors rather than from the package helper.
+    focus_numerator = cross(surface, outgoing)
+    source_ev = abs(
         config.energy_kev * 1000.0
         * (config.source_size_um * 1.0e-6 / config.source_distance_m)
         / math.tan(theta)
+        * (1.0 - config.detector_distance_m / (config.bending_radius_m * focus_numerator))
+        / (1.0 - config.detector_distance_m / geometry_result.geometric_focus_m)
     )
 
     x = np.asarray(fine.energy_offset_ev)

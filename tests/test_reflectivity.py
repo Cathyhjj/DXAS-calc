@@ -140,46 +140,52 @@ class SourceSizeResolutionTests(unittest.TestCase):
             source_size_um=1.5,
         )
 
-    def test_matches_angular_source_fwhm_dispersion_with_explicit_units(self) -> None:
-        bragg_angle_deg = 14.308610318658809
-        source_angle_rad = 1.5e-6 / 1.2
-        expected_ev = (
-            8000.0
-            * source_angle_rad
-            / math.tan(math.radians(bragg_angle_deg))
-        )
+    def source_ev(self, config: DXASConfig) -> float:
+        return source_size_resolution_ev_fwhm(config, calculate(config))
 
-        self.assertAlmostEqual(
-            source_size_resolution_ev_fwhm(self.config, bragg_angle_deg),
-            expected_ev,
-            places=12,
+    @staticmethod
+    def dispersion_ev(config: DXASConfig, angle_rad: float) -> float:
+        theta = math.radians(calculate(config).bragg_angle_deg)
+        return config.energy_kev * 1000.0 * angle_rad / math.tan(theta)
+
+    def test_flat_symmetric_crystal_sees_the_source_from_its_image(self) -> None:
+        # A flat Bragg crystal images the source at -p, so a pixel q beyond
+        # the crystal sees it across source / (p + q), the textbook limit.  A
+        # flat symmetric Laue crystal instead brings the fan to a real focus at
+        # q = p, so the same pixel sees it across source / |p - q|.
+        q = self.config.detector_distance_m
+        for geometry, distance in (("bragg", 1.2 + q), ("laue", abs(1.2 - q))):
+            config = replace(self.config, geometry=geometry, bending_radius_m=1.0e7)
+            expected = self.dispersion_ev(config, 1.5e-6 / distance)
+            with self.subTest(geometry=geometry):
+                self.assertAlmostEqual(self.source_ev(config), expected, delta=1e-5 * expected)
+
+    def test_detector_on_the_crystal_sees_the_source_over_p(self) -> None:
+        # The former source / p term is this limit of the bent-crystal one.
+        config = replace(self.config, detector_distance_m=1.0e-7)
+        expected = self.dispersion_ev(config, 1.5e-6 / 1.2)
+        self.assertAlmostEqual(self.source_ev(config), expected, delta=1e-5 * expected)
+
+    def test_vanishes_where_the_detector_reaches_r_sin_theta(self) -> None:
+        # Symmetric Bragg upper: N = sin(theta).  At q = R sin(theta) each
+        # pixel takes one energy whichever source point the ray came from.
+        theta = math.radians(calculate(self.config).bragg_angle_deg)
+        config = replace(
+            self.config,
+            bending_radius_m=2.0,
+            detector_distance_m=2.0 * math.sin(theta),
         )
+        self.assertLess(self.source_ev(config), 1e-12)
+        self.assertGreater(self.source_ev(replace(config, detector_distance_m=0.3)), 1e-3)
 
     def test_zero_source_size_is_the_point_source_limit(self) -> None:
-        self.assertEqual(
-            source_size_resolution_ev_fwhm(
-                replace(self.config, source_size_um=0.0),
-                14.308610318658809,
-            ),
-            0.0,
-        )
+        self.assertEqual(self.source_ev(replace(self.config, source_size_um=0.0)), 0.0)
 
-    def test_scales_with_source_size_and_inverse_source_distance(self) -> None:
-        base = source_size_resolution_ev_fwhm(
-            self.config,
-            14.308610318658809,
+    def test_scales_linearly_with_source_size(self) -> None:
+        base = self.source_ev(self.config)
+        self.assertAlmostEqual(
+            self.source_ev(replace(self.config, source_size_um=3.0)), 2.0 * base, places=12
         )
-        twice_size = source_size_resolution_ev_fwhm(
-            replace(self.config, source_size_um=3.0),
-            14.308610318658809,
-        )
-        twice_distance = source_size_resolution_ev_fwhm(
-            replace(self.config, source_distance_m=2.4),
-            14.308610318658809,
-        )
-
-        self.assertAlmostEqual(twice_size, 2.0 * base, places=12)
-        self.assertAlmostEqual(twice_distance, 0.5 * base, places=12)
 
     def test_finite_inputs_cannot_return_nonfinite_energy_resolution(self) -> None:
         extreme = replace(
@@ -188,7 +194,7 @@ class SourceSizeResolutionTests(unittest.TestCase):
             source_distance_m=0.01,
         )
         with self.assertRaisesRegex(ValueError, "source-size energy resolution"):
-            source_size_resolution_ev_fwhm(extreme, 14.308610318658809)
+            source_size_resolution_ev_fwhm(extreme, calculate(replace(extreme, source_size_um=1.5)))
 
 
 class ResolutionEnrichmentTests(unittest.TestCase):
@@ -252,7 +258,7 @@ class ResolutionEnrichmentTests(unittest.TestCase):
 
     def test_finite_source_broadens_total_but_not_crystal_intrinsic_width(self) -> None:
         point_config = DXASConfig(source_size_um=0.0)
-        finite_config = replace(point_config, source_size_um=15.0)
+        finite_config = replace(point_config, source_size_um=100.0)
         point = enrich_with_intrinsic_resolution(
             point_config,
             calculate(point_config),

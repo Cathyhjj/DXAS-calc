@@ -287,6 +287,23 @@ def _near_zero(value: float, scale: float = 1.0) -> bool:
     return abs(value) <= _ABS_TOL * max(1.0, abs(scale))
 
 
+def focus_numerator(
+    geometry: GeometryType, condition: Condition, theta_rad: float, asymmetry_rad: float
+) -> float:
+    """Numerator ``N`` of the geometric focus ``f = N / (2/R -/+ ... / p)``.
+
+    ``sin(s*theta - alpha)`` for Bragg and ``cos(alpha - s*theta)`` for Laue,
+    with ``s = +1`` upper and ``-1`` lower.  ``R*N`` is the distance at which a
+    pixel's energy no longer depends on where in the source a ray started, so
+    the source-size term reads the same cut as the focus through this helper.
+    """
+
+    signed_theta = theta_rad if Condition(condition) is Condition.UPPER else -theta_rad
+    if GeometryType(geometry) is GeometryType.BRAGG:
+        return math.sin(signed_theta - asymmetry_rad)
+    return math.cos(asymmetry_rad - signed_theta)
+
+
 def calculate(config: DXASConfig) -> CalculationResult:
     """Calculate DXAS outputs without mutating input or external state.
 
@@ -457,15 +474,14 @@ def calculate(config: DXASConfig) -> CalculationResult:
     )
 
     signed_theta = theta0 if condition is Condition.UPPER else -theta0
+    numerator = focus_numerator(geometry, condition, theta0, asymmetry_rad)
     if geometry is GeometryType.BRAGG:
-        focus_numerator = math.sin(signed_theta - asymmetry_rad)
         first_denominator_term = 2.0 / bending_radius_m
         second_denominator_term = (
             math.sin(signed_theta + asymmetry_rad) / source_distance_m
         )
         focus_denominator = first_denominator_term - second_denominator_term
     else:
-        focus_numerator = math.cos(asymmetry_rad - signed_theta)
         first_denominator_term = 2.0 / bending_radius_m
         second_denominator_term = (
             math.cos(asymmetry_rad + signed_theta) / source_distance_m
@@ -480,7 +496,7 @@ def calculate(config: DXASConfig) -> CalculationResult:
             "bending_radius_m",
         )
     signed_focus_m = _finite_result(
-        focus_numerator / focus_denominator,
+        numerator / focus_denominator,
         "bending_radius_m",
         "Geometric focus",
     )

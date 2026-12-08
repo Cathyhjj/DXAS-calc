@@ -188,8 +188,9 @@ are retried on the next request. Scalar metrics retain the
 full 10001-point solver resolution while Plotly receives at most 2501 evenly
 sampled display points. The complete enrichment path has bounded concurrency,
 and response convolution uses NumPy FFTs. Source size is interpreted as a spatial FWHM in the
-dispersive plane; detector sampling is modeled as a one-pixel top-hat response,
-not as a Gaussian detector FWHM.
+dispersive plane and carried through the bent crystal to the detector pixel, so
+it depends on `p`, `q`, `R` and the cut, not on `p` alone; detector sampling is
+modeled as a one-pixel top-hat response, not as a Gaussian detector FWHM.
 
 The reported total is therefore a model estimate rather than a measured
 instrument line-spread function. In particular, the Laue estimate does not add

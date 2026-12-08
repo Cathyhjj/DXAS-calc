@@ -22,6 +22,7 @@ import math
 import unittest
 
 from dxascalc import DXASConfig, calculate
+from dxascalc.reflectivity import source_size_resolution_ev_fwhm
 
 HC_KEV_ANGSTROM = 12.3984428  # the calculator's own constant
 
@@ -108,6 +109,23 @@ class TracedCrystal:
         s = dot(sub(centre, point), normal) / dot(direction, normal)
         hit = add(point, scale(direction, s))
         return dot(sub(hit, centre), rotate(normal, math.pi / 2))
+
+    def energy_at_pixel(self, source, w, q, footprint):
+        """Energy (keV) a source point sends to the detector position ``w``."""
+        def miss(u):
+            point, direction, _ = self.trace(source, u)
+            return self.on_detector(point, direction, q) - w
+
+        low, high = -footprint, footprint
+        f_low = miss(low)
+        for _ in range(200):
+            middle = 0.5 * (low + high)
+            f_mid = miss(middle)
+            if (f_mid > 0.0) == (f_low > 0.0):
+                low, f_low = middle, f_mid
+            else:
+                high = middle
+        return self.trace(source, 0.5 * (low + high))[2]
 
     def focus(self):
         eps = 1e-7
@@ -198,6 +216,38 @@ class RayTraceOracleTests(unittest.TestCase):
         legacy = result.detector_beam_width_mm / math.cos(2.0 * math.radians(result.bragg_angle_deg))
         self.assertAlmostEqual(legacy, facing_source, delta=5e-3 * facing_source)
         self.assertGreater(legacy, result.detector_beam_width_mm * 1.1)
+
+    def test_source_size_term_is_the_traced_energy_spread_at_one_pixel(self):
+        # Move the source point across the beam and follow the energy that
+        # reaches the central pixel.  The calculator's source-size FWHM is that
+        # slope times the source FWHM.
+        for config, result in traced_cases():
+            if abs(result.geometric_focus_m - config.detector_distance_m) < 0.05:
+                continue
+            with self.subTest(config=config):
+                crystal = TracedCrystal(config, result)
+                q = config.detector_distance_m
+                point, direction, _ = crystal.ray_at(0.0)
+                w = crystal.on_detector(point, direction, q)
+                footprint = result.crystal_footprint_mm / 1000.0
+                h = 1e-7
+                energies = [
+                    crystal.energy_at_pixel((config.source_distance_m, delta), w, q, footprint)
+                    for delta in (h, -h)
+                ]
+                slope_ev_per_m = abs(energies[0] - energies[1]) * 1000.0 / (2.0 * h)
+                traced = slope_ev_per_m * config.source_size_um * 1.0e-6
+                self.assertAlmostEqual(source_size_resolution_ev_fwhm(config, result), traced,
+                                       delta=1e-4 * traced + 1e-9)
+
+    def test_former_source_over_p_term_missed_the_bend(self):
+        # The former term, E cot(theta) source / p, ignored q and R.  For the
+        # Si(111) default it overstated the traced spread about twofold.
+        config = DXASConfig(source_size_um=15.0)
+        result = calculate(config)
+        former = (config.energy_kev * 1000.0 * 15.0e-6 / config.source_distance_m
+                  / math.tan(math.radians(result.bragg_angle_deg)))
+        self.assertGreater(former / source_size_resolution_ev_fwhm(config, result), 1.9)
 
     def test_the_bend_widens_or_narrows_the_span_as_the_trace_does(self):
         # This is what settles the Laue "divergence + footprint / R" sign: the
