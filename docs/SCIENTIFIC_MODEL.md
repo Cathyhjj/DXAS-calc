@@ -180,6 +180,11 @@ reaches either scan end, the scan is doubled and XOP is rerun, up to ±20000 µr
 and within a 15-second rerun budget, instead of replacing the bent-crystal
 response with the flat-crystal fallback.
 Wider scans keep 10001 samples, so their spacing grows with the response width.
+A `diff_pat` profile containing any non-finite row counts as a failed run,
+as does a non-finite crystalpy fallback curve. XOP writes NaN rows for some
+thick, weakly bent asymmetric Bragg cuts (for example Si(111) at 8 keV,
+α = −10°, 500 µm, R = 100 m), and skipping those rows joined the profile
+across the gap and reported a principal lobe about five times too narrow.
 The JSON plotting curve is evenly sampled to at most 2501 points for responsive
 Plotly interaction and reports both its displayed and source sample counts.
 Source and pixel response functions are applied as zero-padded linear

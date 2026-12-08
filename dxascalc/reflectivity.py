@@ -297,7 +297,12 @@ def _parse_diff_pat(path: Path) -> Tuple[Tuple[float, ...], Tuple[float, ...], T
         except ValueError:
             continue
         if not all(math.isfinite(value) for value in row):
-            continue
+            # Dropping these rows would interpolate across the gap: thick,
+            # weakly bent asymmetric Bragg cuts lose their central rows this
+            # way and report a principal lobe several times too narrow.
+            raise ReflectivityUnavailableError(
+                "XOP diff_pat returned non-finite reflectivity values"
+            )
         angle.append(row[0])
         # diff_pat columns are p then s.  Tiny negative numerical noise is not
         # a physical negative intensity and is clamped at zero.
@@ -523,6 +528,13 @@ def _solve_with_crystalpy(
             angle_deviation_points=_SCAN_POINTS,
             calculation_strategy_flag=1,
         )
+        intensities = tuple(float(v) for v in data["intensityS"]) + tuple(
+            float(v) for v in data["intensityP"]
+        )
+        # max(0.0, nan) is 0.0, which would cut a hole in the profile; an
+        # overflowing thick-crystal run has no usable curve.
+        if not all(math.isfinite(value) for value in intensities):
+            raise ValueError("crystalpy returned non-finite reflectivity values")
         sigma_raw = tuple(max(0.0, float(v)) for v in data["intensityS"])
         pi_raw = tuple(max(0.0, float(v)) for v in data["intensityP"])
         tangent = math.tan(math.radians(bragg_angle_deg))

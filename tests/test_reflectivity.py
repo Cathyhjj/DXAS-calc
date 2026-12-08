@@ -561,7 +561,7 @@ class XopScanWindowTests(unittest.TestCase):
     def tearDown(self) -> None:
         reflectivity_module._solve_cached.cache_clear()
 
-    def solve_with_synthetic_profile(self, fwhm_urad: float, fallback=None):
+    def solve_with_synthetic_profile(self, fwhm_urad: float, fallback=None, nan_within_urad=None):
         sigma_urad = fwhm_urad / (2.0 * math.sqrt(2.0 * math.log(2.0)))
         scans = []
 
@@ -573,6 +573,8 @@ class XopScanWindowTests(unittest.TestCase):
             for index in range(points):
                 angle = low + (high - low) * index / (points - 1)
                 value = math.exp(-0.5 * (angle / sigma_urad) ** 2)
+                if nan_within_urad is not None and abs(angle) < nan_within_urad:
+                    value = math.nan
                 rows.append(f"{angle:.9g} 0 0 0 0 {value:.12g} {value:.12g}")
             (Path(cwd) / "diff_pat.dat").write_text("\n".join(rows) + "\n")
             return mock.Mock(returncode=0, stdout="", stderr="")
@@ -631,6 +633,47 @@ class XopScanWindowTests(unittest.TestCase):
 
         self.assertEqual(solution.model, "crystalpy flat fallback")
         self.assertEqual(scans, [(-500.0, 500.0)])
+
+
+    def test_non_finite_rows_fail_the_xop_run_instead_of_being_skipped(self) -> None:
+        # diff_pat writes NaN rows for some thick, nearly flat asymmetric
+        # Bragg cuts. Skipping them joins the profile across the gap and
+        # reports a far narrower lobe, so the run must count as failed.
+        fallback = ReflectivitySolution(
+            energy_offset_ev=(-1.0, 0.0, 1.0),
+            sigma=(0.0, 1.0, 0.0),
+            pi=(0.0, 1.0, 0.0),
+            selected=(0.0, 1.0, 0.0),
+            model="crystalpy flat fallback",
+        )
+        solution, scans, _angle = self.solve_with_synthetic_profile(
+            100.0, fallback, nan_within_urad=20.0
+        )
+
+        self.assertEqual(solution.model, "crystalpy flat fallback")
+        self.assertEqual(len(scans), 1)
+
+
+@unittest.skipUnless(
+    importlib.util.find_spec("crystalpy") is not None,
+    "crystalpy is required to exercise the flat-crystal fallback",
+)
+class CrystalpyFallbackTests(unittest.TestCase):
+    def test_overflowing_fallback_curve_is_rejected_not_zeroed(self) -> None:
+        points = 101
+        deviations = [(index - 50) * 1.0e-6 for index in range(points)]
+        intensity = [math.exp(-0.5 * (value / 10.0e-6) ** 2) for value in deviations]
+        intensity[45:56] = [math.nan] * 11
+        fake = mock.Mock(return_value=({"intensityS": intensity, "intensityP": intensity}, None, deviations))
+        with mock.patch("crystalpy.util.calc_xcrystal.calc_xcrystal_angular_scan", fake):
+            with self.assertRaises(reflectivity_module.ReflectivityUnavailableError):
+                reflectivity_module._solve_with_crystalpy(
+                    material="Si", h=1, k=1, l=1, energy_ev=8000.0, geometry="bragg",
+                    asymmetry_angle_deg=-10.0, condition="upper", thickness_um=1000.0,
+                    radius_m=1.0e4, polarization="sigma", bragg_angle_deg=14.3,
+                    primary_error=reflectivity_module.ReflectivityUnavailableError("XOP failed"),
+                )
+        fake.assert_called_once()
 
 
 class ReflectivityResourceBoundTests(unittest.TestCase):
