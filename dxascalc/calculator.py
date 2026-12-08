@@ -291,7 +291,8 @@ def calculate(config: DXASConfig) -> CalculationResult:
     """Calculate DXAS outputs without mutating input or external state.
 
     The equations retain the legacy model, with the asymmetric Bragg exit
-    projection corrected to the detector plane normal to the outgoing ray.
+    projection and the Laue detector width both taken on the detector plane
+    normal to the outgoing ray.
     Fields with explicit signed companions expose absolute display magnitudes
     alongside legacy signs.  Geometric focus retains its signed distance and
     also exposes the real/virtual classification through ``focus_kind``.
@@ -504,17 +505,12 @@ def calculate(config: DXASConfig) -> CalculationResult:
             detector_magnification * footprint_signed_m * exit_projection
         )
     else:
-        laue_projection = math.cos(2.0 * theta0)
-        if _near_zero(laue_projection):
-            _raise_singularity(
-                "singular_laue_projection",
-                "Laue detector projection is singular at cos(2 theta) = 0.",
-                "energy_kev",
-            )
+        # The same detector plane as Bragg: normal to the outgoing ray, as the
+        # workbench draws it.  The legacy extra 1/cos(2 theta) projected onto
+        # a plane normal to the incident beam instead (the legacy notebook
+        # then divided by cos(2 theta) a second time for its vertical size).
         exit_size_signed_m = (
-            math.cos(asymmetry_rad - signed_theta)
-            / laue_projection
-            * footprint_signed_m
+            math.cos(asymmetry_rad - signed_theta) * footprint_signed_m
         )
         detector_width_signed_m = detector_magnification * exit_size_signed_m
 
@@ -585,6 +581,9 @@ def calculate(config: DXASConfig) -> CalculationResult:
             "Bragg bent-crystal angular span follows the legacy minus formula: divergence - footprint / radius."
         )
     else:
+        assumptions.append(
+            "Laue detector width is projected perpendicular to the outgoing ray, the same detector orientation as Bragg."
+        )
         assumptions.append(
             "Laue bent-crystal angular span follows the legacy plus formula: divergence + footprint / radius; this sign convention has not been experimentally finalized."
         )

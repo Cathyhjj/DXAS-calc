@@ -69,8 +69,9 @@ non-finite numeric literals.
 ## Legacy compatibility and unresolved assumptions
 
 The refactored geometry retains the `dxas_core.py` numerical baseline except
-for the corrected asymmetric Bragg detector projection. This is a compatibility
-baseline, not an experimental validation claim.
+for the corrected asymmetric Bragg detector projection and the Laue detector
+plane described below. This is a compatibility baseline, not an experimental
+validation claim.
 
 For Bragg, let `s = +1` for upper and `s = -1` for lower, `theta` be the
 positive Bragg angle, and `alpha` the signed asymmetry. The surface tangent is
@@ -85,9 +86,27 @@ signed detector width = (1 - q / geometric_focus)
 
 The previous `sin(theta)` exit projection was valid only for symmetric Bragg.
 The corrected factor is positive within the physical cut domain and retains
-the legacy lower-branch signed footprint. Symmetric Bragg and Laue results
-are unchanged. Detector sampling and the convolved total resolution inherit
-the corrected beam width.
+the legacy lower-branch signed footprint. Symmetric Bragg results are
+unchanged. Detector sampling and the convolved total resolution inherit the
+corrected beam width.
+
+Laue uses the same detector plane, perpendicular to the outgoing central ray,
+which is also how the workbench draws the detector:
+
+```text
+signed detector width = (1 - q / geometric_focus)
+                        * signed surface footprint * cos(alpha - s*theta)
+```
+
+The legacy code divided this by a further `cos(2*theta)`. That factor projects
+the exit beam onto a plane perpendicular to the *incident* beam instead, which
+no other part of the model assumes; it widened every Laue result by
+`1/cos(2*theta)` (14 % for Si(111) at 8.333 keV) and diverged at
+`theta = 45 degrees`. An independent ray trace of the bent crystal
+(`tests/test_ray_trace_oracle.py`) reproduces the corrected width on the plane
+normal to the outgoing ray and the legacy width only on the plane normal to the
+incident ray. Symmetric and asymmetric Laue widths, detector sampling and the
+convolved total resolution all change by that factor.
 
 In particular, the Laue bent-span equation currently uses
 

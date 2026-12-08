@@ -22,6 +22,12 @@ from dxascalc import (
 )
 
 
+# cos(2 theta) for the base Si(111), 8.333 keV configuration.
+LAUE_EXIT_PLANE = math.cos(math.radians(2.0 * 13.724623862086823))
+# cos(2 theta) for the Ge(220), 12.5 keV configuration.
+GE220_LAUE_EXIT_PLANE = math.cos(math.radians(2.0 * 14.375144198160534))
+
+
 class CalculatorContractTests(unittest.TestCase):
     maxDiff = None
 
@@ -131,8 +137,10 @@ class CalculatorContractTests(unittest.TestCase):
                     "effective_angular_span_signed_mrad": 38.02873120356731,
                     "geometric_focus_m": 0.9452122774390006,
                     "focus_kind": "real",
-                    "detector_beam_width_signed_mm": -4.57217780660584,
-                    "detector_sampling_signed_ev_per_pixel": -15.608293642991491,
+                    # Legacy values taken on a plane normal to the incident
+                    # beam, projected onto the plane normal to the outgoing ray.
+                    "detector_beam_width_signed_mm": -4.57217780660584 * LAUE_EXIT_PLANE,
+                    "detector_sampling_signed_ev_per_pixel": -15.608293642991491 / LAUE_EXIT_PLANE,
                 },
             ),
             (
@@ -145,8 +153,10 @@ class CalculatorContractTests(unittest.TestCase):
                     "effective_angular_span_signed_mrad": 38.02873120356731,
                     "geometric_focus_m": 0.9452122774390006,
                     "focus_kind": "real",
-                    "detector_beam_width_signed_mm": -4.57217780660584,
-                    "detector_sampling_signed_ev_per_pixel": -15.608293642991491,
+                    # Legacy values taken on a plane normal to the incident
+                    # beam, projected onto the plane normal to the outgoing ray.
+                    "detector_beam_width_signed_mm": -4.57217780660584 * LAUE_EXIT_PLANE,
+                    "detector_sampling_signed_ev_per_pixel": -15.608293642991491 / LAUE_EXIT_PLANE,
                 },
             ),
         )
@@ -246,8 +256,8 @@ class CalculatorContractTests(unittest.TestCase):
                     "effective_angular_span_signed_mrad": -2.387316858996646,
                     "bent_energy_span_signed_ev": -116.43448942031797,
                     "geometric_focus_m": -2.0586945657625013,
-                    "detector_beam_width_signed_mm": 17.52527471167053,
-                    "detector_sampling_signed_ev_per_pixel": -0.49828529653281806,
+                    "detector_beam_width_signed_mm": 17.52527471167053 * GE220_LAUE_EXIT_PLANE,
+                    "detector_sampling_signed_ev_per_pixel": -0.49828529653281806 / GE220_LAUE_EXIT_PLANE,
                     "focus_kind": "virtual",
                     "image_inverted": False,
                 },
@@ -261,8 +271,8 @@ class CalculatorContractTests(unittest.TestCase):
                     "effective_angular_span_signed_mrad": -2.151303701446089,
                     "bent_energy_span_signed_ev": -104.92362885217975,
                     "geometric_focus_m": -1.9577757427468525,
-                    "detector_beam_width_signed_mm": 15.523933756925347,
-                    "detector_sampling_signed_ev_per_pixel": -0.5069122483470362,
+                    "detector_beam_width_signed_mm": 15.523933756925347 * GE220_LAUE_EXIT_PLANE,
+                    "detector_sampling_signed_ev_per_pixel": -0.5069122483470362 / GE220_LAUE_EXIT_PLANE,
                     "focus_kind": "virtual",
                     "image_inverted": False,
                 },
@@ -630,15 +640,6 @@ class CalculatorContractTests(unittest.TestCase):
             (
                 replace(
                     self.base,
-                    geometry=GeometryType.LAUE,
-                    energy_kev=2.7959729759790046,
-                ),
-                "singular_laue_projection",
-                "energy_kev",
-            ),
-            (
-                replace(
-                    self.base,
                     detector_distance_m=0.23887493384706757,
                 ),
                 "singular_detector_beam",
@@ -649,6 +650,13 @@ class CalculatorContractTests(unittest.TestCase):
         for config, code, field in cases:
             with self.subTest(code=code):
                 self.assertIssue(config, code, field)
+
+    def test_laue_detector_width_stays_finite_at_ninety_degree_scattering(self) -> None:
+        # 2 theta = 90 degrees made the former incident-plane projection blow up.
+        result = calculate(replace(self.base, geometry=GeometryType.LAUE, energy_kev=2.7959729759790046))
+        self.assertAlmostEqual(result.bragg_angle_deg, 45.0, places=9)
+        self.assertTrue(math.isfinite(result.detector_beam_width_mm))
+        self.assertGreater(result.detector_beam_width_mm, 0.0)
 
 
 if __name__ == "__main__":

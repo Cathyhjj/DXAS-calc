@@ -147,10 +147,13 @@ Pytest discovery is restricted to `tests/`, so the archived sample project and
 its optional scientific dependencies are not collected.
 
 The characterization suite preserves representative Bragg and Laue results
-from `dxas_core.py`, except the corrected asymmetric Bragg exit projection.
-Independent vector tests cover that correction, upper/lower branches, signed
-radii, asymmetry domains and image inversion. Frontend tests include mounted
-React recovery flows, canceled/stale requests and automatic/manual thickness.
+from `dxas_core.py`, except the corrected asymmetric Bragg exit projection and
+the Laue detector plane. Independent vector tests cover those corrections,
+upper/lower branches, signed radii, asymmetry domains and image inversion, and
+an independent ray trace of the bent crystal (`tests/test_ray_trace_oracle.py`)
+checks the focus, footprint, energy span and detector width of every branch.
+Frontend tests include mounted React recovery flows, canceled/stale requests
+and automatic/manual thickness.
 
 ## API
 
