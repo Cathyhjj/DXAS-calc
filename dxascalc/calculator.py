@@ -20,7 +20,7 @@ from .models import (
 ANGSTROM_KEV = 12.3984428
 _LATTICE_CONSTANT_ANGSTROM = {
     Material.SI: 5.431,
-    Material.GE: 5.65,
+    Material.GE: 5.65735,
 }
 _ABS_TOL = 1.0e-12
 _MAX_ABS_MILLER_INDEX = 10_000

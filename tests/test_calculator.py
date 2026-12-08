@@ -24,8 +24,6 @@ from dxascalc import (
 
 # cos(2 theta) for the base Si(111), 8.333 keV configuration.
 LAUE_EXIT_PLANE = math.cos(math.radians(2.0 * 13.724623862086823))
-# cos(2 theta) for the Ge(220), 12.5 keV configuration.
-GE220_LAUE_EXIT_PLANE = math.cos(math.radians(2.0 * 14.375144198160534))
 
 
 class CalculatorContractTests(unittest.TestCase):
@@ -210,24 +208,24 @@ class CalculatorContractTests(unittest.TestCase):
             pixel_size_um=75.0,
         )
         common = {
-            "d_spacing_angstrom": 1.9975766568519968,
+            "d_spacing_angstrom": 2.0001752742728574,
             "wavelength_angstrom": 0.991875424,
-            "bragg_angle_deg": 14.375144198160534,
+            "bragg_angle_deg": 14.356066901355165,
             "incident_beam_width_mm": 11.812501794023765,
-            "flat_energy_span_ev": 65.84235357157092,
+            "flat_energy_span_ev": 65.93362928119718,
         }
         cases = (
             (
                 GeometryType.BRAGG,
                 Condition.UPPER,
                 {
-                    "crystal_rotation_deg": 21.625144198160534,
-                    "crystal_footprint_mm": 32.05280465508781,
-                    "effective_angular_span_signed_mrad": 10.777295486790534,
-                    "bent_energy_span_signed_ev": 525.6314814715244,
-                    "geometric_focus_m": -0.19677369628998725,
-                    "detector_beam_width_signed_mm": 13.067798118619182,
-                    "detector_sampling_signed_ev_per_pixel": 3.016756208851649,
+                    "crystal_rotation_deg": 21.606066901355167,
+                    "crystal_footprint_mm": 32.079749831463765,
+                    "effective_angular_span_signed_mrad": 10.785220538665813,
+                    "bent_energy_span_signed_ev": 526.7472094165523,
+                    "geometric_focus_m": -0.19626056470398875,
+                    "detector_beam_width_signed_mm": 13.067673801703704,
+                    "detector_sampling_signed_ev_per_pixel": 3.0231884653480408,
                     "focus_kind": "virtual",
                     "image_inverted": False,
                 },
@@ -236,13 +234,13 @@ class CalculatorContractTests(unittest.TestCase):
                 GeometryType.BRAGG,
                 Condition.LOWER,
                 {
-                    "crystal_rotation_deg": -7.125144198160534,
-                    "crystal_footprint_mm": 95.23373408669103,
-                    "effective_angular_span_signed_mrad": -26.659921790203242,
-                    "bent_energy_span_signed_ev": -1300.2607382970295,
-                    "geometric_focus_m": 0.6419760618054857,
-                    "detector_beam_width_signed_mm": -10.49530123072726,
-                    "detector_sampling_signed_ev_per_pixel": 9.291734770486402,
+                    "crystal_rotation_deg": -7.106066901355165,
+                    "crystal_footprint_mm": 95.48808572197589,
+                    "effective_angular_span_signed_mrad": -26.73473109469879,
+                    "bent_energy_span_signed_ev": -1305.7169251336038,
+                    "geometric_focus_m": 0.64139464945217,
+                    "detector_beam_width_signed_mm": -10.492151709654344,
+                    "detector_sampling_signed_ev_per_pixel": 9.333525867235718,
                     "focus_kind": "real",
                     "image_inverted": False,
                 },
@@ -251,13 +249,13 @@ class CalculatorContractTests(unittest.TestCase):
                 GeometryType.LAUE,
                 Condition.UPPER,
                 {
-                    "crystal_rotation_deg": 68.37485580183947,
-                    "crystal_footprint_mm": 12.706877320588596,
-                    "effective_angular_span_signed_mrad": -2.387316858996646,
-                    "bent_energy_span_signed_ev": -116.43448942031797,
-                    "geometric_focus_m": -2.0586945657625013,
-                    "detector_beam_width_signed_mm": 17.52527471167053 * GE220_LAUE_EXIT_PLANE,
-                    "detector_sampling_signed_ev_per_pixel": -0.49828529653281806 / GE220_LAUE_EXIT_PLANE,
+                    "crystal_rotation_deg": 68.39393309864482,
+                    "crystal_footprint_mm": 12.705200965112075,
+                    "effective_angular_span_signed_mrad": -2.3868238132682578,
+                    "bent_energy_span_signed_ev": -116.57181960263904,
+                    "geometric_focus_m": -2.0588400136081475,
+                    "detector_beam_width_signed_mm": 15.363251680300673,
+                    "detector_sampling_signed_ev_per_pixel": -0.5690778652938673,
                     "focus_kind": "virtual",
                     "image_inverted": False,
                 },
@@ -266,13 +264,13 @@ class CalculatorContractTests(unittest.TestCase):
                 GeometryType.LAUE,
                 Condition.LOWER,
                 {
-                    "crystal_rotation_deg": 97.12514419816054,
-                    "crystal_footprint_mm": 11.904432584916703,
-                    "effective_angular_span_signed_mrad": -2.151303701446089,
-                    "bent_energy_span_signed_ev": -104.92362885217975,
-                    "geometric_focus_m": -1.9577757427468525,
-                    "detector_beam_width_signed_mm": 15.523933756925347 * GE220_LAUE_EXIT_PLANE,
-                    "detector_sampling_signed_ev_per_pixel": -0.5069122483470362 / GE220_LAUE_EXIT_PLANE,
+                    "crystal_rotation_deg": 97.10606690135516,
+                    "crystal_footprint_mm": 11.903937791465635,
+                    "effective_angular_span_signed_mrad": -2.1511581739604813,
+                    "bent_energy_span_signed_ev": -105.06197449416848,
+                    "geometric_focus_m": -1.9580534941059065,
+                    "detector_beam_width_signed_mm": 13.611079637676701,
+                    "detector_sampling_signed_ev_per_pixel": -0.5789142593252526,
                     "focus_kind": "virtual",
                     "image_inverted": False,
                 },

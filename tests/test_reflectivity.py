@@ -664,6 +664,30 @@ class XopScanWindowTests(unittest.TestCase):
     importlib.util.find_spec("crystalpy") is not None,
     "crystalpy is required to exercise the flat-crystal fallback",
 )
+@unittest.skipUnless(
+    importlib.util.find_spec("xraylib") is not None,
+    "xraylib supplies the lattice constants the reflectivity solver uses",
+)
+class LatticeConstantTests(unittest.TestCase):
+    def test_geometry_and_reflectivity_use_the_same_crystal(self) -> None:
+        # The Bragg angle, footprint and focus come from the calculator's own
+        # lattice constants; the XOP/crystalpy profile comes from xraylib's.
+        # Ge was 5.65 A against xraylib's 5.65735 A, a 0.13 % d-spacing gap
+        # that moved Ge Bragg angles by 0.007-0.04 degrees (10-26 eV, 8-20 keV).
+        import xraylib
+
+        from dxascalc.calculator import _LATTICE_CONSTANT_ANGSTROM
+        from dxascalc.models import Material
+
+        ge = xraylib.Crystal_GetCrystal("Ge")["a"]
+        self.assertAlmostEqual(_LATTICE_CONSTANT_ANGSTROM[Material.GE], ge, delta=1e-5)
+        # Si keeps 5.431 A, within 0.0004 A of xraylib's 5.4307 A and of the
+        # CODATA 2018 value 5.431020511 A; that gap moves Si(111) at 8 keV by
+        # under 0.001 degrees.
+        si = xraylib.Crystal_GetCrystal("Si")["a"]
+        self.assertAlmostEqual(_LATTICE_CONSTANT_ANGSTROM[Material.SI], si, delta=4e-4)
+
+
 class CrystalpyFallbackTests(unittest.TestCase):
     def test_overflowing_fallback_curve_is_rejected_not_zeroed(self) -> None:
         points = 101

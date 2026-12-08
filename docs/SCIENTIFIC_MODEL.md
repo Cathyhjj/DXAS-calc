@@ -26,6 +26,18 @@ Results include the unit in each field name. Width-like display values are
 non-negative magnitudes. A second `*_signed_*` field preserves the orientation
 or dispersion sign used by the legacy equations.
 
+## Lattice constants
+
+The geometry uses a = 5.431 Å for Si and a = 5.65735 Å for Ge. The Ge value is
+the one xraylib 4.2.0 gives, which is also the crystal the XOP and crystalpy
+reflectivity runs are built from, so the Bragg angle the geometry reports and
+the one the reflectivity profile is centred on are the same. The legacy value,
+5.65 Å, was 0.13 % short; it moved Ge Bragg angles by 0.007 to 0.04 degrees and the
+energy at a given angle by 10 to 26 eV between 8 and 20 keV. Si keeps 5.431 Å,
+within 0.0004 Å of both xraylib's 5.4307 Å and the CODATA 2018 value of
+5.431020511 Å; that difference moves Si(111) at 8 keV by under 0.001 degrees.
+A test fails if either constant drifts from xraylib by more than that.
+
 ## Bending-radius sign
 
 The sign of the bending radius is part of the model and must not be discarded:
