@@ -7,12 +7,14 @@ must not be required for the normal unit-test suite.
 
 from __future__ import annotations
 
+import importlib.util
 import math
 import json
 import os
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import mock
 
 import dxascalc.reflectivity as reflectivity_module
@@ -400,6 +402,22 @@ class XopReferenceIntegrationTests(unittest.TestCase):
                     self.assertTrue(math.isclose(actual.total_resolution_ev_fwhm, expected, rel_tol=1e-4),
                                     f"Production FWHM {actual.total_resolution_ev_fwhm} != independent {expected}")
 
+    def test_profiles_broader_than_the_initial_scan_still_use_xop(self) -> None:
+        # Penetration through 200 um at 30 keV and grazing incidence at
+        # alpha=-13.5 deg both clip the initial t/R scan window.
+        for overrides in ({"energy_kev": 30.0}, {"asymmetry_angle_deg": -13.5}):
+            with self.subTest(**overrides):
+                reflectivity_module._solve_cached.cache_clear()
+                config = DXASConfig.from_mapping(overrides)
+                result = enrich_with_intrinsic_resolution(config, calculate(config))
+
+                self.assertIn("xop", result.reflectivity_model.lower())
+                self.assertFalse(
+                    any(warning.code == "flat_crystal_reflectivity_fallback" for warning in result.warnings)
+                )
+                self.assertIsNotNone(result.crystal_intrinsic_resolution_ev_fwhm)
+                self.assertIsNotNone(result.total_resolution_ev_fwhm)
+
     def test_si_reflections_match_xop_diff_pat_v1_8_reference(self) -> None:
         fixture_path = (
             Path(__file__).parent
@@ -449,6 +467,92 @@ class XopReferenceIntegrationTests(unittest.TestCase):
                     curve["selected"],
                 ):
                     self.assertAlmostEqual(selected, (sigma + pi) / 2.0)
+
+
+@unittest.skipUnless(
+    importlib.util.find_spec("xoppylib") is not None
+    and importlib.util.find_spec("xraylib") is not None,
+    "xoppylib and xraylib are required to exercise the XOP adapter",
+)
+class XopScanWindowTests(unittest.TestCase):
+    """Drive the XOP adapter with a synthetic diff_pat, not the executable."""
+
+    def setUp(self) -> None:
+        reflectivity_module._solve_cached.cache_clear()
+
+    def tearDown(self) -> None:
+        reflectivity_module._solve_cached.cache_clear()
+
+    def solve_with_synthetic_profile(self, fwhm_urad: float, fallback=None):
+        sigma_urad = fwhm_urad / (2.0 * math.sqrt(2.0 * math.log(2.0)))
+        scans = []
+
+        def fake_diff_pat(_args, *, input, cwd, **_kwargs):
+            lines = input.splitlines()
+            low, high, points = float(lines[8]), float(lines[9]), int(lines[10])
+            scans.append((low, high))
+            rows = []
+            for index in range(points):
+                angle = low + (high - low) * index / (points - 1)
+                value = math.exp(-0.5 * (angle / sigma_urad) ** 2)
+                rows.append(f"{angle:.9g} 0 0 0 0 {value:.12g} {value:.12g}")
+            (Path(cwd) / "diff_pat.dat").write_text("\n".join(rows) + "\n")
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        fallback_behavior = (
+            {"side_effect": AssertionError("a clipped XOP scan must be widened, not replaced")}
+            if fallback is None
+            else {"return_value": fallback}
+        )
+        config = DXASConfig()
+        angle = calculate(config).bragg_angle_deg
+        with TemporaryDirectory() as fake_bin:
+            name = "diff_pat.exe" if reflectivity_module.platform.system() == "Windows" else "diff_pat"
+            (Path(fake_bin) / name).touch()
+            with (
+                mock.patch("xoppylib.xoppy_util.locations.home_bin", return_value=fake_bin),
+                mock.patch("xoppylib.crystals.tools.bragg_calc2"),
+                mock.patch.object(reflectivity_module.subprocess, "run", side_effect=fake_diff_pat),
+                mock.patch.object(reflectivity_module, "_solve_with_crystalpy", **fallback_behavior),
+            ):
+                solution = solve_crystal_reflectivity(config, angle)
+        return solution, scans, angle
+
+    def test_clipped_principal_lobe_widens_the_scan_instead_of_falling_back(self) -> None:
+        # Broader than the default +/-500 urad scan, as for a thick bent
+        # crystal at high energy where penetration adds t*cot(theta)/R.
+        solution, scans, angle = self.solve_with_synthetic_profile(2500.0)
+
+        self.assertIn("XOPPY", solution.model)
+        self.assertEqual(scans, [(-500.0, 500.0), (-1000.0, 1000.0), (-2000.0, 2000.0)])
+        expected_ev = 8000.0 * 2500.0e-6 / math.tan(math.radians(angle))
+        self.assertTrue(
+            math.isclose(
+                interpolated_fwhm(solution.energy_offset_ev, solution.selected),
+                expected_ev,
+                rel_tol=1e-3,
+            )
+        )
+
+    def test_profile_inside_the_initial_scan_runs_xop_once(self) -> None:
+        solution, scans, _angle = self.solve_with_synthetic_profile(100.0)
+
+        self.assertIn("XOPPY", solution.model)
+        self.assertEqual(scans, [(-500.0, 500.0)])
+
+    def test_exhausted_widening_budget_keeps_the_flat_crystal_fallback(self) -> None:
+        fallback = ReflectivitySolution(
+            energy_offset_ev=(-1.0, 0.0, 1.0),
+            sigma=(0.0, 1.0, 0.0),
+            pi=(0.0, 1.0, 0.0),
+            selected=(0.0, 1.0, 0.0),
+            model="crystalpy flat fallback",
+        )
+        with mock.patch.object(reflectivity_module, "_XOP_WIDENING_BUDGET_SECONDS", 0.0):
+            solution, scans, _angle = self.solve_with_synthetic_profile(2500.0, fallback)
+
+        self.assertEqual(solution.model, "crystalpy flat fallback")
+        self.assertEqual(scans, [(-500.0, 500.0)])
 
 
 class ReflectivityResourceBoundTests(unittest.TestCase):

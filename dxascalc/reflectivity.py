@@ -20,6 +20,7 @@ import platform
 import subprocess
 import tempfile
 import threading
+import time
 from typing import Callable, Sequence, Tuple
 
 import numpy as np
@@ -35,6 +36,9 @@ from .models import (
 
 
 _XOP_TIMEOUT_SECONDS = 15.0
+# No widened rerun starts after this budget, which bounds the extra solver
+# time per request; a still-clipped profile then falls back as before.
+_XOP_WIDENING_BUDGET_SECONDS = 15.0
 # The default ±500 µrad Bragg scan needs at most 0.1 µrad spacing to resolve
 # narrow below-half gaps between multilamellar fringe components. Coarser grids
 # can phase-miss those gaps and bias the connected-main-lobe FWHM by several
@@ -164,6 +168,25 @@ def interpolated_fwhm(
     if not math.isfinite(width) or width <= 0.0:
         raise ValueError("FWHM is not positive and finite")
     return width
+
+
+def _principal_lobe_reaches_scan_edge(values: Sequence[float]) -> bool:
+    """Return whether the global-maximum half-height lobe touches a scan end.
+
+    This is the clipping condition :func:`interpolated_fwhm` rejects, checked
+    without raising so a too-narrow solver scan can be widened and rerun.
+    """
+
+    peak = max(values)
+    if not peak > 0.0:
+        return False
+    half = peak / 2.0
+    left = right = values.index(peak)
+    while left > 0 and values[left - 1] >= half:
+        left -= 1
+    while right + 1 < len(values) and values[right + 1] >= half:
+        right += 1
+    return left == 0 or right == len(values) - 1
 
 
 def combine_resolution_fwhm(*terms_ev: float) -> float:
@@ -330,6 +353,7 @@ def _solve_with_xop(
     with tempfile.TemporaryDirectory(prefix="dxas-reflectivity-") as temporary:
         workdir = Path(temporary)
         preprocessor = workdir / "xcrystal.bra"
+        output = workdir / "diff_pat.dat"
         energy_margin = min(100.0, max(10.0, energy_ev * 0.05))
         try:
             bragg_calc2(
@@ -346,44 +370,62 @@ def _solve_with_xop(
                 material_constants_library=xraylib,
                 verbose=False,
             )
-            completed = subprocess.run(
-                [str(executable)],
-                input=_xop_input(
-                    geometry_index=geometry_index,
-                    thickness_um=thickness_um,
-                    asymmetry_angle_deg=xop_angle,
-                    energy_ev=energy_ev,
-                    scan_half_width_urad=scan_half,
-                    radius_m=radius_m,
-                ),
-                text=True,
-                cwd=workdir,
-                capture_output=True,
-                timeout=_XOP_TIMEOUT_SECONDS,
-                check=False,
-            )
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
             raise ReflectivityUnavailableError(f"XOP reflectivity run failed: {exc}") from exc
-        if completed.returncode != 0:
-            detail = (completed.stderr or completed.stdout).strip()[-500:]
-            raise ReflectivityUnavailableError(
-                f"XOP diff_pat exited with status {completed.returncode}: {detail}"
-            )
-        output = workdir / "diff_pat.dat"
-        if not output.is_file():
-            raise ReflectivityUnavailableError("XOP diff_pat did not create diff_pat.dat")
-        angle_urad, sigma_raw, pi_raw = _parse_diff_pat(output)
+        started = time.monotonic()
+        while True:
+            # Never parse a profile left behind by a narrower scan.
+            output.unlink(missing_ok=True)
+            try:
+                completed = subprocess.run(
+                    [str(executable)],
+                    input=_xop_input(
+                        geometry_index=geometry_index,
+                        thickness_um=thickness_um,
+                        asymmetry_angle_deg=xop_angle,
+                        energy_ev=energy_ev,
+                        scan_half_width_urad=scan_half,
+                        radius_m=radius_m,
+                    ),
+                    text=True,
+                    cwd=workdir,
+                    capture_output=True,
+                    timeout=_XOP_TIMEOUT_SECONDS,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError, ValueError) as exc:
+                raise ReflectivityUnavailableError(f"XOP reflectivity run failed: {exc}") from exc
+            if completed.returncode != 0:
+                detail = (completed.stderr or completed.stdout).strip()[-500:]
+                raise ReflectivityUnavailableError(
+                    f"XOP diff_pat exited with status {completed.returncode}: {detail}"
+                )
+            if not output.is_file():
+                raise ReflectivityUnavailableError("XOP diff_pat did not create diff_pat.dat")
+            angle_urad, sigma_raw, pi_raw = _parse_diff_pat(output)
 
-    tangent = math.tan(math.radians(bragg_angle_deg))
-    direction = -1.0 if radius_m >= 0.0 else 1.0
-    energy_offset = tuple(
-        direction * energy_ev * value * 1.0e-6 / tangent for value in angle_urad
-    )
-    ordered = sorted(zip(energy_offset, sigma_raw, pi_raw), key=lambda row: row[0])
-    x = tuple(row[0] for row in ordered)
-    sigma = tuple(row[1] for row in ordered)
-    pi = tuple(row[2] for row in ordered)
-    selected = _select_curve(sigma, pi, polarization)
+            tangent = math.tan(math.radians(bragg_angle_deg))
+            direction = -1.0 if radius_m >= 0.0 else 1.0
+            energy_offset = tuple(
+                direction * energy_ev * value * 1.0e-6 / tangent for value in angle_urad
+            )
+            ordered = sorted(zip(energy_offset, sigma_raw, pi_raw), key=lambda row: row[0])
+            x = tuple(row[0] for row in ordered)
+            sigma = tuple(row[1] for row in ordered)
+            pi = tuple(row[2] for row in ordered)
+            selected = _select_curve(sigma, pi, polarization)
+            # The t/R scan estimate omits penetration (t*cot(theta)/R at high
+            # energy) and asymmetric refraction shifts. A clipped lobe means the
+            # scan was too narrow, not that XOP failed, so widen it rather than
+            # falling back to a flat crystal that omits bending broadening.
+            if (
+                scan_half >= _MAX_SCAN_HALF_WIDTH_URAD
+                or time.monotonic() - started >= _XOP_WIDENING_BUDGET_SECONDS
+                or not _principal_lobe_reaches_scan_edge(selected)
+            ):
+                break
+            scan_half = min(2.0 * scan_half, _MAX_SCAN_HALF_WIDTH_URAD)
+
     # Validate that the requested scan captures a complete principal lobe.
     interpolated_fwhm(x, selected)
 

@@ -269,6 +269,10 @@ def create_app(
             payload = request.get_json()
         except BadRequest:
             return _invalid_json_response("Request body contains malformed JSON.")
+        except RecursionError:
+            # The stdlib decoder raises RecursionError, not ValueError, for
+            # deep nesting, so Werkzeug does not turn it into a BadRequest.
+            return _invalid_json_response("Request body JSON is nested too deeply.")
 
         if not isinstance(payload, dict):
             return (
