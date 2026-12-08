@@ -157,6 +157,15 @@ the default Bragg range. Fine-grid regression references must agree within 1%;
 this prevents narrow gaps between multilamellar fringe components—especially
 for Si(220)—from being phase-missed and inflating the connected-main-lobe FWHM.
 All scalar metrics and response convolutions use these full-resolution arrays.
+
+The angular scan starts at ±max(400, 200 + 3 t/R) µrad. That estimate omits
+penetration broadening (about t·cot θ/R when the absorption length exceeds the
+thickness, as for thick Bragg crystals at high energy) and the refraction shift
+of strongly asymmetric cuts. When the selected curve's half-height main lobe
+reaches either scan end, the scan is doubled and XOP is rerun, up to ±20000 µrad
+and within a 15-second rerun budget, instead of replacing the bent-crystal
+response with the flat-crystal fallback.
+Wider scans keep 10001 samples, so their spacing grows with the response width.
 The JSON plotting curve is evenly sampled to at most 2501 points for responsive
 Plotly interaction and reports both its displayed and source sample counts.
 Source and pixel response functions are applied as zero-padded linear
