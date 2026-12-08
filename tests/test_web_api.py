@@ -462,6 +462,23 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(body["error"], "invalid_json")
         self.assertIsInstance(body["message"], str)
 
+    def test_deeply_nested_json_is_a_400_not_a_server_error(self):
+        # Python's JSON decoder raises RecursionError, not ValueError, for
+        # deep nesting, so Werkzeug does not convert it to a BadRequest.
+        depth = 100_000
+        for body_text in ("[" * depth + "]" * depth, '{"a":' * depth + "1" + "}" * depth):
+            with self.subTest(kind=body_text[0]):
+                response = self.client.post(
+                    "/api/calculate",
+                    data=body_text,
+                    content_type="application/json",
+                )
+
+                self.assertEqual(response.status_code, 400)
+                body = self.assert_strict_json(response)
+                self.assertEqual(body["error"], "invalid_json")
+                self.assertIsInstance(body["message"], str)
+
     def test_non_object_json_payloads_are_structured_422_errors(self):
         for payload in ([], "not an object", 17):
             with self.subTest(payload=payload):
