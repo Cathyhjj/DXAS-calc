@@ -116,7 +116,11 @@ export function DetectorDistanceControl({
           onKeyDown={(event) => {
             if (event.key === "Enter") {
               event.preventDefault();
-              event.stopPropagation();
+              // Commit synchronously on blur before the global shortcut reads q.
+              if (!(event.ctrlKey || event.metaKey) ||
+                  detectorDistanceFromProjection(draft, mode, braggAngleDeg) === null) {
+                event.stopPropagation();
+              }
               event.currentTarget.blur();
             } else if (event.key === "Escape") {
               cancelBlurRef.current = true;

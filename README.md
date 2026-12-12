@@ -23,9 +23,9 @@ regression tests; these checks do not constitute experimental validation.
   supports schematic and physical scales, and lets users drag the source or
   detector to update `p` or `q` before recalculating through the input-validating API.
 - Crystal-response calculations expose the sigma, pi, and selected
-  polarization curves, their interpolated FWHM, and the finite-source
+  polarization curves, the selected curve's main-peak FWHM, and the finite-source
   contribution. Bragg uses XOP's bent-crystal multilamellar model and Laue
-  uses its Penning-Polder model.
+  uses its Penning–Polder model.
 - Estimated total energy resolution is the FWHM of a numerical convolution of
   the crystal response, a Gaussian source-size response, and a one-pixel
   detector response. Detector sampling remains separately labeled in eV/px.
@@ -72,23 +72,52 @@ crystal and reflection validation when recalculated. Existing API requests and
 saved configuration files retain the `energy_kev` field for compatibility;
 the interface converts at the input boundary.
 
+## Plan an experiment
+
+1. Start with **Optics & results**. Pick an absorption edge under **Crystal**
+   and choose **Update & plan**. In **Plan**, enter the start and end offsets
+   from that reference. For example, Ni K with −30 and +90 eV requests
+   8302.8–8422.8 eV. **Center at 8362.80 eV** moves the center while keeping
+   the requested window fixed. Check the traced coverage after recalculation.
+2. Enter the active detector width or pixel count, usable crystal length,
+   travel limits and sample position as available. Blank fields are unchecked.
+   The centered width needed to intercept the full fan can exceed the nominal
+   beam width. The detector plot shows ideal rays relative to the central ray.
+3. In **Find q**, enter the desired eV/px. **Preview** calculates the expected
+   resolution before **Apply q** moves the detector. A real focus may give two
+   placements. If the sensor clips the beam, **Try** can offer a coarser
+   sampling interval that fits. It changes only the target until you apply q.
+4. Use **Sweep** to vary one or two inputs. Select a point or row to inspect
+   the model, clipping and warnings before applying a setup. A green outline
+   identifies a trade-off between captured energy span and estimated total
+   FWHM among comparable sampled points within limits. Sampling acts as an
+   upper bound here. A sweep covers a finite grid of up to 41 points for one
+   variable or 49 for two. A new setup or planning edit clears the grid.
+
+See [Planning a DXAS setup](docs/PLANNING.md) for the trace conventions,
+apertures, sampling calculation and limitations. The simulated pixel map
+requires experimental calibration before use with measured spectra.
+
 ## Save and load configurations
 
 Use **Save** and **Load** in the desktop toolbar (or the application menu on a
 small screen) to download the current setup as a versioned JSON file and open
 one of these files. Loading replaces the setup inputs and recalculates them with
-the input-validating API. The file includes all scientific inputs but no calculated
-results, so it can be shared or saved alongside an experiment.
+the input-validating API. The file includes the scientific inputs and optional
+workspace metadata for the selected edge, window, sampling and equipment limits.
+Older v1 configurations still open. Calculated results, sweeps and comparison
+baselines remain session-only.
 
 ## Workbench controls and recovery
 
 - **Update results** (or **Ctrl/⌘ + Enter**) calculates edited inputs; the
   button reads **Recalculate** when the result is current. Diagram
   distance edits, geometry changes, and presets calculate when applied.
-- **Optics & results**, **Crystal response**, and **Compare setups** separate
-  the optical layout, detailed model response/coverage, and baseline comparison.
-  All views keep the same inputs and accepted result. Set a baseline from
-  **Compare setups**, then edit inputs and update results to compare them.
+- All five views share the inputs and accepted result. Use **Pin calculated
+  result** or choose **Compare to previous** under **Compare setups** to
+  compare against the previous distinct successful calculation. **Restore
+  baseline** reapplies the optical setup against the current window and
+  equipment limits. **Undo** returns to the preceding inputs until another edit.
 - The parameter shortcuts open **Crystal**, **Geometry**, or **Detector**.
   Individual section headings can also expand multiple groups; collapsed
   headings retain input summaries and error counts. Common reflection buttons
@@ -110,7 +139,7 @@ results, so it can be shared or saved alongside an experiment.
   resubmits the current inputs; unavailable preset and edge lists have their own
   retry controls. Cancellation stops waiting in the browser; a solver already
   running on the server can finish within its existing timeout.
-- Narrow screens switch between **Optics & results** and **Parameters**, with
+- Narrow screens switch between **Workbench** and **Parameters**, with
   the calculate action kept available at the bottom of the parameter view.
 - Select the info icon beside an input to expand its explanation beneath the
   control; Escape closes it. Use the plot
@@ -127,6 +156,21 @@ results, so it can be shared or saved alongside an experiment.
   projection to `q` and recalculate. The other projection updates with it;
   Escape cancels an edit. Recalculate changed energy/material/reflection inputs
   first so projection conversion uses the current angle.
+
+## Inspecting crystal and total response
+
+Open **Crystal response** and use **Reflectivity** to inspect absolute
+reflectivity for the selected polarization and the σ and π components.
+**Integrated R** is the area under the selected curve over the scanned energy
+offsets, in eV. A **Window integral** label warns that the scan ended before
+its tails and area met the numerical checks.
+
+Choose **Compare widths** to overlay the selected crystal response and the
+estimated total response. Each peak is scaled to one for comparing shapes.
+**FWHM markers** show the interpolated half-height crossings of each main
+peak. The comparison requires a successful convolution. If the crystal solver
+is unavailable, the geometry and finite-source contribution remain available
+when computable.
 
 ## Test and build
 
@@ -162,6 +206,10 @@ and automatic/manual thickness.
 - `GET /api/presets` — reviewed Bragg and Laue starting configurations for Si(111), Si(220), and Si(311)
 - `GET /api/absorption-edges` — elements 1–100 and their available K/L1/L2/L3 edge energies in keV
 - `POST /api/calculate` — calculate one configuration
+- `POST /api/plan` — check a configuration and optional planning limits without XOP
+- `POST /api/evaluate` — evaluate one candidate with the resolution model and
+  planning checks, omitting the large plots. Both planning endpoints accept
+  [the same request format](docs/PLANNING.md#api).
 
 Validation failures return HTTP 422 with field-addressable issues:
 
@@ -183,21 +231,17 @@ Validation failures return HTTP 422 with field-addressable issues:
 
 The web calculation keeps the deterministic geometry core separate from the
 XOP-backed crystal-response adapter. Each XOP request runs in an isolated
-temporary directory with a timeout, and successful XOP crystal curves are cached by
-their scientific inputs in a bounded 32-entry cache. Temporary fallback curves
-are retried on the next request. Scalar metrics retain the
-full 10001-point solver resolution while Plotly receives at most 2501 evenly
-sampled display points. The complete enrichment path has bounded concurrency,
-and response convolution uses NumPy FFTs. Source size is interpreted as a spatial FWHM in the
-dispersive plane and carried through the bent crystal to the detector pixel, so
-it depends on `p`, `q`, `R` and the cut, not on `p` alone; detector sampling is
-modeled as a one-pixel top-hat response, not as a Gaussian detector FWHM.
+temporary directory with a timeout. A 32-entry cache stores XOP curves by
+crystal inputs. After an interrupted scan or a flat-crystal fallback, the
+next request retries XOP. Scans start with 10,001 points and can expand to 80,001 points to
+capture broad tails. Metrics and FFT convolutions use the full grid. Each
+plotting curve keeps up to 2,501 points, including its peak and the samples
+bracketing its half-height crossings.
 
-The reported total is therefore a model estimate rather than a measured
-instrument line-spread function. In particular, the Laue estimate does not add
-a separate Borrmann-fan spatial contribution, and neither geometry includes
-fabrication strain or a measured detector PSF unless those effects are already
-represented by the selected XOP response. See
+The finite-source term uses the spatial FWHM in the dispersive plane and
+depends on `p`, `q`, `R` and the cut. Detector sampling sets the width of a
+one-pixel top-hat. The estimated total excludes a measured detector PSF,
+fabrication errors and a separate spatial Borrmann-fan term in Laue. See
 [`docs/SCIENTIFIC_MODEL.md`](docs/SCIENTIFIC_MODEL.md) for the complete
 assumptions and provenance.
 

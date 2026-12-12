@@ -243,8 +243,21 @@ class ResolutionEnrichmentTests(unittest.TestCase):
         self.assertEqual(result.reflectivity_model, "deterministic-test-model")
         self.assertIn("convolution", result.total_resolution_method)
         self.assertGreaterEqual(result.total_resolution_ev_fwhm, 2.0)
+        curve = dict(result.reflectivity_curve)
+        total = curve.pop("total")
+        self.assertEqual(curve.pop("half_height_ev"), [-1.0, 1.0])
+        self.assertEqual(max(total["normalized"]), 1.0)
+        self.assertEqual(total["source_points"], len(total["x"]))
+        self.assertAlmostEqual(
+            interpolated_fwhm(total["x"], total["normalized"]),
+            result.total_resolution_ev_fwhm,
+        )
+        self.assertAlmostEqual(
+            total["half_height_ev"][1] - total["half_height_ev"][0],
+            result.total_resolution_ev_fwhm,
+        )
         self.assertEqual(
-            result.reflectivity_curve,
+            curve,
             {
                 "x_axis": "energy_offset_ev",
                 "x": [-2.0, -1.0, 0.0, 1.0, 2.0],
@@ -295,6 +308,9 @@ class ResolutionEnrichmentTests(unittest.TestCase):
         )
 
         self.assertEqual(result.d_spacing_angstrom, base.d_spacing_angstrom)
+        self.assertEqual(
+            result.source_size_resolution_ev_fwhm, source_size_resolution_ev_fwhm(config, base)
+        )
         self.assertEqual(result.reflectivity_model, "unavailable")
         self.assertIsNone(result.crystal_intrinsic_resolution_ev_fwhm)
         self.assertIsNone(result.total_resolution_ev_fwhm)
@@ -322,6 +338,8 @@ class ResolutionEnrichmentTests(unittest.TestCase):
             places=12,
         )
         self.assertIsNotNone(result.reflectivity_curve)
+        self.assertNotIn("total", result.reflectivity_curve)
+        self.assertIn("half_height_ev", result.reflectivity_curve)
         self.assertEqual(result.reflectivity_peak, 1.0)
         self.assertIsNone(result.total_resolution_ev_fwhm)
         self.assertTrue(
@@ -400,6 +418,18 @@ class ResolutionEnrichmentTests(unittest.TestCase):
 )
 class XopReferenceIntegrationTests(unittest.TestCase):
     """Opt-in regression against independently recorded ``diff_pat`` output."""
+
+    def test_high_energy_tail_is_resolved_beyond_the_half_height_crossing(self) -> None:
+        # Reference: 27.3 keV Si(111), fixed +/-4000 urad at 0.1 urad steps.
+        # At +/-500 urad the last point is already below half maximum but
+        # the window integral is 107.823 eV and total width is 190.995 eV.
+        config = DXASConfig(energy_kev=27.3)
+        result = enrich_with_intrinsic_resolution(config, calculate(config))
+        self.assertIn("XOPPY", result.reflectivity_model)
+        self.assertEqual(result.reflectivity_curve["source_points"], 80_001)
+        self.assertAlmostEqual(result.reflectivity_integrated, 178.266, delta=0.05)
+        self.assertAlmostEqual(result.total_resolution_ev_fwhm, 196.205, delta=0.05)
+        self.assertNotIn("reflectivity_window_limited", {w.code for w in result.warnings})
 
     def test_asymmetric_bragg_total_matches_independent_fine_grid_convolution(self) -> None:
         from tests.xop_convolution_reference import direct_fine_grid_total
@@ -545,6 +575,18 @@ class XopReferenceIntegrationTests(unittest.TestCase):
                 self.assertEqual(lengths.pop(), 2501)
                 self.assertEqual(curve["display_points"], 2501)
                 self.assertEqual(curve["source_points"], 10001)
+                self.assertEqual(max(curve["selected"]), result.reflectivity_peak)
+                self.assertAlmostEqual(
+                    interpolated_fwhm(curve["x"], curve["selected"]),
+                    result.crystal_intrinsic_resolution_ev_fwhm,
+                    places=10,
+                )
+                total = curve["total"]
+                self.assertLessEqual(len(total["x"]), 2501)
+                self.assertAlmostEqual(
+                    interpolated_fwhm(total["x"], total["normalized"]),
+                    result.total_resolution_ev_fwhm, places=10,
+                )
                 for sigma, pi, selected in zip(
                     curve["sigma"],
                     curve["pi"],
@@ -610,7 +652,9 @@ class XopScanWindowTests(unittest.TestCase):
         solution, scans, angle = self.solve_with_synthetic_profile(2500.0)
 
         self.assertIn("XOPPY", solution.model)
-        self.assertEqual(scans, [(-500.0, 500.0), (-1000.0, 1000.0), (-2000.0, 2000.0)])
+        self.assertEqual(scans, [(-500.0, 500.0), (-1000.0, 1000.0), (-2000.0, 2000.0), (-4000.0, 4000.0)])
+        self.assertEqual(len(solution.selected), reflectivity_module._MAX_SCAN_POINTS)
+        self.assertIn("reflectivity_window_limited", dict(solution.warning_messages))
         expected_ev = 8000.0 * 2500.0e-6 / math.tan(math.radians(angle))
         self.assertTrue(
             math.isclose(
@@ -625,6 +669,14 @@ class XopScanWindowTests(unittest.TestCase):
 
         self.assertIn("XOPPY", solution.model)
         self.assertEqual(scans, [(-500.0, 500.0)])
+
+    def test_complete_lobe_and_missing_wings_keep_xop_when_budget_expires(self) -> None:
+        with mock.patch.object(reflectivity_module, "_XOP_WIDENING_BUDGET_SECONDS", 0.0):
+            solution, scans, _angle = self.solve_with_synthetic_profile(950.0)
+        self.assertIn("XOPPY", solution.model)
+        self.assertIn("reflectivity_window_limited", dict(solution.warning_messages))
+        self.assertEqual(scans, [(-500.0, 500.0)])
+        self.assertEqual(reflectivity_module._solve_cached.cache_info().currsize, 0)
 
     def test_exhausted_widening_budget_keeps_the_flat_crystal_fallback(self) -> None:
         fallback = ReflectivitySolution(
@@ -707,6 +759,22 @@ class CrystalpyFallbackTests(unittest.TestCase):
 
 
 class ReflectivityResourceBoundTests(unittest.TestCase):
+    def test_decimation_keeps_peaks_and_narrow_below_half_gaps(self) -> None:
+        grid = tuple(float(i) for i in range(10001))
+        def profile(peak, gap):
+            return tuple(1.0 if x == peak else 0.7 if 4800 < x < 5250 and x != gap else 0.0 for x in grid)
+        profiles = [profile(5001, 5031), profile(5003, 4961), profile(5011, 5021)]
+        indices = reflectivity_module._display_indices(*profiles)
+        self.assertEqual(len(indices), 2501)
+        self.assertEqual(indices, sorted(set(indices)))
+        for y in profiles:
+            plotted = [y[i] for i in indices]
+            self.assertEqual(max(plotted), 1.0)
+            self.assertEqual(
+                interpolated_fwhm([grid[i] for i in indices], plotted),
+                interpolated_fwhm(grid, y),
+            )
+
     def test_full_resolution_solution_cache_has_a_bounded_memory_footprint(self) -> None:
         self.assertEqual(reflectivity_module._solve_cached.cache_info().maxsize, 32)
 
@@ -743,6 +811,7 @@ class ReflectivityResourceBoundTests(unittest.TestCase):
         self.assertTrue(
             any(warning.code == "resolution_enrichment_busy" for warning in busy.warnings)
         )
+        self.assertGreater(busy.source_size_resolution_ev_fwhm, 0.0)
 
         def failing_solver(_config: DXASConfig) -> ReflectivitySolution:
             raise RuntimeError("expected failure")

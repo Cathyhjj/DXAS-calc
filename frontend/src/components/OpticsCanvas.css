@@ -1,0 +1,75 @@
+/* Keep the controls outside the optical envelope even as the inspector resizes. */
+.optics-plot-root .optics-guide-toggle {
+  top: 15px;
+  left: 191px;
+  padding: 8px 10px;
+  font-size: 11px;
+}
+.optics-plot-root .optics-inline-distance {
+  border-radius: 6px;
+  padding: 5px 7px;
+  border-color: color-mix(in srgb, var(--distance-color) 40%, #fff);
+  background: #fff;
+}
+.optics-plot-root .optics-inline-distance input {
+  width: 6.5ch;
+}
+.optics-plot-root .optics-inline-distance--projection {
+  --distance-color: #74568e;
+}
+.optics-plot-root .optics-inline-distance--projection input {
+  width: 7ch;
+}
+.optics-plot-root .optics-inline-distance:focus-within {
+  z-index: 10;
+  border-color: currentColor;
+}
+.optics-plot-root .optics-inline-distance:focus-within input {
+  width: 10ch;
+}
+.optics-plot-root .optics-scale-note {
+  left: 12px;
+  right: 12px;
+  bottom: 6px;
+  width: auto;
+  padding: 3px 5px;
+  background: #fffdfaed;
+  border: 0;
+  font-size: 11px;
+}
+.optics-plot-root .optics-plot-shell { container-type: inline-size; }
+@container (max-width: 950px) {
+  .optics-plot-figure .legend { display: none; }
+}
+/* Retain arrow-key adjustment for keyboard users without duplicating the
+   editable values over the rays. */
+.optics-plot-root .optics-distance-readouts:not(:focus-within) {
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+.optics-plot-root[data-compact-plot="true"] .optics-guide-toggle {
+  top: 12px;
+  left: auto;
+  right: 10px;
+}
+.optics-plot-root[data-compact-plot="true"] .optics-plot-figure .modebar-container {
+  top: 50px !important;
+  right: 8px !important;
+}
+.optics-plot-root[data-compact-plot="true"] .optics-guide-summary {
+  display: flex;
+  justify-content: center;
+  top: auto;
+  bottom: 42px;
+  inset-inline: 5px;
+  background: none;
+  padding: 0;
+  border: 0;
+}
+.optics-plot-root[data-compact-plot="true"] .optics-inline-distance { font-size: 11px; }
+.optics-plot-root[data-compact-plot="true"] .optics-scale-note { font-size: 10px; }
+@media (min-width: 980px) and (max-height: 800px) {
+  .canvas-panel .canvas-panel__viewport { height: 300px; }
+}

@@ -13,6 +13,7 @@ import {
   displayToDistance,
   focusPresentation,
   isDistanceDraggable,
+  placeGuideInputs,
   positiveDistance,
 } from "../src/lib/opticsGeometry.js";
 
@@ -206,6 +207,44 @@ test("Laue preserves the opposite upper/lower branch and a thinner crystal", () 
   );
   assert.equal(Math.sign(bragg.detector.y), -Math.sign(laue.detector.y));
   assert.ok(CRYSTAL_LINE_WIDTH.laue <= CRYSTAL_LINE_WIDTH.bragg * 0.35);
+});
+
+test("crystal and ray intersections follow the signed curvature of the ray trace", () => {
+  for (const geometry of ["bragg", "laue"]) {
+    for (const condition of ["upper", "lower"]) {
+      for (const radius of [-2, 2]) {
+        const signedTheta = (condition === "upper" ? 1 : -1) * baseResult.bragg_angle_deg;
+        const rotation = geometry === "bragg" ? signedTheta : 90 - signedTheta;
+        const g = buildOpticsGeometry(
+          { ...baseConfig, geometry, condition, bending_radius_m: radius },
+          { ...baseResult, crystal_rotation_deg: rotation },
+        );
+        const curvatureSign = Math.sign((geometry === "bragg" ? 1 : -1) / radius);
+        const mid = (g.crystalCurve.length - 1) / 2;
+        assert.deepEqual(g.crystalCurve[mid], g.crystal);
+        for (const p of [g.rayStartA, g.rayStartB, g.crystalA, g.crystalB]) {
+          assert.ok(g.crystalCurve.includes(p));
+          const sag = p.x * g.crystalNormal.x + p.y * g.crystalNormal.y;
+          assert.equal(Math.sign(sag), curvatureSign);
+        }
+      }
+    }
+  }
+});
+
+test("distance editors avoid the focus label, each other and the shell edges", () => {
+  const focusLabel = { x: 302, y: 141, width: 95, height: 32 };
+  const point = { x: 302, y: 141 };
+  const positions = placeGuideInputs({
+    source: point, detector: point, parallel: { x: -5, y: 100 }, perpendicular: null,
+  }, [focusLabel], 640, 305, false);
+  assert.equal(positions.perpendicular, null);
+  assert.ok(positions.parallel.x > 60);
+  for (const field of [positions.source, positions.detector]) {
+    assert.ok(Math.abs(field.y - focusLabel.y) > 30 || Math.abs(field.x - focusLabel.x) > 100);
+  }
+  assert.ok(Math.abs(positions.source.y - positions.detector.y) > 30 ||
+    Math.abs(positions.source.x - positions.detector.x) > 100);
 });
 
 test("all Si reflections keep the mirrored ordering and distinct Laue rotations", () => {

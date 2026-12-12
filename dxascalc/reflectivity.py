@@ -46,6 +46,11 @@ _XOP_WIDENING_BUDGET_SECONDS = 15.0
 # can phase-miss those gaps and bias the connected-main-lobe FWHM by several
 # percent, especially for Si(220).
 _SCAN_POINTS = 10_001
+# A scan with significant wings needs a wider window even after both
+# half-height crossings fit. Preserve the starting angular step as it grows.
+_MAX_SCAN_POINTS = 80_001
+_WING_PEAK_FRACTION = 0.005
+_WINDOW_RELATIVE_TOLERANCE = 0.0025
 _MAX_SERIALIZED_CURVE_POINTS = 2_501
 _MAX_SCAN_HALF_WIDTH_URAD = 20_000.0
 _MAX_KERNEL_POINTS = 4_097
@@ -68,15 +73,24 @@ class _ReflectivityBusyError(ReflectivityUnavailableError):
 class ReflectivitySolution:
     """Immutable, cache-safe crystal response on an energy-offset grid."""
 
-    energy_offset_ev: Tuple[float, ...]
-    sigma: Tuple[float, ...]
-    pi: Tuple[float, ...]
-    selected: Tuple[float, ...]
+    energy_offset_ev: Sequence[float]
+    sigma: Sequence[float]
+    pi: Sequence[float]
+    selected: Sequence[float]
     model: str
     warning_messages: Tuple[Tuple[str, str], ...] = ()
+    previous_scan_points: int = 0
 
 
 ReflectivitySolver = Callable[..., ReflectivitySolution]
+
+
+class _RetryWidening(Exception):
+    """Carry a usable narrow-window result out of the LRU cache on a timeout."""
+
+    def __init__(self, solution: ReflectivitySolution):
+        super().__init__("XOP widening interrupted")
+        self.solution = solution
 
 
 def _invoke_solver(
@@ -113,9 +127,7 @@ def _package_version(distribution_name: str) -> str:
         return "unknown"
 
 
-def interpolated_fwhm(
-    x_values: Sequence[float], y_values: Sequence[float]
-) -> float:
+def interpolated_fwhm(x_values: Sequence[float], y_values: Sequence[float]) -> float:
     """Return the linearly interpolated FWHM of the global-maximum lobe.
 
     A disconnected secondary lobe is intentionally ignored, even when it also
@@ -124,6 +136,25 @@ def interpolated_fwhm(
     strictly increasing grid with both half-height crossings inside the grid.
     """
 
+    left, right = _half_height_crossings(x_values, y_values)
+    return right - left
+
+
+def _lobe_indices(y: Sequence[float]) -> Tuple[int, int, int]:
+    """Peak index and inclusive limits of its connected half-height lobe."""
+    peak_index = max(range(len(y)), key=y.__getitem__)
+    half = y[peak_index] / 2.0
+    left = right = peak_index
+    while left > 0 and y[left - 1] >= half:
+        left -= 1
+    while right + 1 < len(y) and y[right + 1] >= half:
+        right += 1
+    return peak_index, left, right
+
+
+def _half_height_crossings(
+    x_values: Sequence[float], y_values: Sequence[float]
+) -> Tuple[float, float]:
     if len(x_values) != len(y_values) or len(x_values) < 3:
         raise ValueError("FWHM requires matching x/y arrays with at least 3 points")
 
@@ -134,18 +165,11 @@ def interpolated_fwhm(
     if any(value < 0.0 for value in y):
         raise ValueError("FWHM y values must be non-negative")
 
-    peak = max(y)
+    peak_index, left_inside, right_inside = _lobe_indices(y)
+    peak = y[peak_index]
     if peak <= 0.0:
         raise ValueError("FWHM curve must have a positive maximum")
-    peak_index = max(range(len(y)), key=y.__getitem__)
     half = peak / 2.0
-
-    left_inside = peak_index
-    while left_inside > 0 and y[left_inside - 1] >= half:
-        left_inside -= 1
-    right_inside = peak_index
-    while right_inside + 1 < len(y) and y[right_inside + 1] >= half:
-        right_inside += 1
     if left_inside == 0 or right_inside == len(y) - 1:
         raise ValueError("FWHM half-height crossings fall outside the sampled grid")
 
@@ -169,26 +193,14 @@ def interpolated_fwhm(
     width = right - left
     if not math.isfinite(width) or width <= 0.0:
         raise ValueError("FWHM is not positive and finite")
-    return width
+    return left, right
 
 
-def _principal_lobe_reaches_scan_edge(values: Sequence[float]) -> bool:
-    """Return whether the global-maximum half-height lobe touches a scan end.
-
-    This is the clipping condition :func:`interpolated_fwhm` rejects, checked
-    without raising so a too-narrow solver scan can be widened and rerun.
-    """
-
-    peak = max(values)
-    if not peak > 0.0:
-        return False
-    half = peak / 2.0
-    left = right = values.index(peak)
-    while left > 0 and values[left - 1] >= half:
-        left -= 1
-    while right + 1 < len(values) and values[right + 1] >= half:
-        right += 1
-    return left == 0 or right == len(values) - 1
+def _significant_wings(values: Sequence[float]) -> bool:
+    """Inspect both end bands so an oscillation minimum cannot mask clipping."""
+    count = max(1, len(values) // 400)
+    edge = max(max(values[:count]), max(values[-count:]))
+    return edge > _WING_PEAK_FRACTION * max(values)
 
 
 def combine_resolution_fwhm(*terms_ev: float) -> float:
@@ -351,6 +363,7 @@ def _xop_input(
     energy_ev: float,
     scan_half_width_urad: float,
     radius_m: float,
+    scan_points: int = _SCAN_POINTS,
 ) -> str:
     # XOP units: thickness/radii in cm, angular scan in microradians.
     values = (
@@ -364,7 +377,7 @@ def _xop_input(
         "1",  # microradians
         f"{-scan_half_width_urad:.12g}",
         f"{scan_half_width_urad:.12g}",
-        str(_SCAN_POINTS),
+        str(scan_points),
         "1000000000",  # effectively flat sagittal radius, cm
         f"{abs(radius_m) * 100.0:.12g}",  # meridional radius, cm
         "0",
@@ -428,8 +441,8 @@ def _solve_with_xop(
             )
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
             raise ReflectivityUnavailableError(f"XOP reflectivity run failed: {exc}") from exc
-        started = time.monotonic()
-        while True:
+
+        def scan(half: float, points: int, timeout: float):
             # Never parse a profile left behind by a narrower scan.
             output.unlink(missing_ok=True)
             try:
@@ -440,13 +453,14 @@ def _solve_with_xop(
                         thickness_um=thickness_um,
                         asymmetry_angle_deg=xop_angle,
                         energy_ev=energy_ev,
-                        scan_half_width_urad=scan_half,
+                        scan_half_width_urad=half,
+                        scan_points=points,
                         radius_m=radius_m,
                     ),
                     text=True,
                     cwd=workdir,
                     capture_output=True,
-                    timeout=_XOP_TIMEOUT_SECONDS,
+                    timeout=timeout,
                     check=False,
                 )
             except (OSError, subprocess.SubprocessError, ValueError) as exc:
@@ -459,7 +473,8 @@ def _solve_with_xop(
             if not output.is_file():
                 raise ReflectivityUnavailableError("XOP diff_pat did not create diff_pat.dat")
             angle_urad, sigma_raw, pi_raw = _parse_diff_pat(output)
-
+            if len(angle_urad) != points:
+                raise ReflectivityUnavailableError("XOP returned an incomplete angular scan")
             tangent = math.tan(math.radians(bragg_angle_deg))
             direction = -1.0 if radius_m >= 0.0 else 1.0
             energy_offset = tuple(
@@ -470,49 +485,90 @@ def _solve_with_xop(
             sigma = tuple(row[1] for row in ordered)
             pi = tuple(row[2] for row in ordered)
             selected = _select_curve(sigma, pi, polarization)
-            # The t/R scan estimate omits penetration (t*cot(theta)/R at high
-            # energy) and asymmetric refraction shifts. A clipped lobe means the
-            # scan was too narrow, not that XOP failed, so widen it rather than
-            # falling back to a flat crystal that omits bending broadening.
-            if (
-                scan_half >= _MAX_SCAN_HALF_WIDTH_URAD
-                or time.monotonic() - started >= _XOP_WIDENING_BUDGET_SECONDS
-                or not _principal_lobe_reaches_scan_edge(selected)
-            ):
+            return x, sigma, pi, selected
+
+        deadline = time.monotonic() + _XOP_WIDENING_BUDGET_SECONDS
+        points = _SCAN_POINTS
+        previous_points = 0
+        previous_area = None
+        interrupted = False
+        x, sigma, pi, selected = scan(scan_half, points, _XOP_TIMEOUT_SECONDS)
+        warnings: list[Tuple[str, str]] = []
+        while True:
+            # At high energy the penetration tail can extend past the scan
+            # even when the connected half-height lobe is already complete.
+            area = _trapezoid_integral(x, selected)
+            converged = not _significant_wings(selected) and (
+                previous_area is None
+                or math.isclose(area, previous_area, rel_tol=_WINDOW_RELATIVE_TOLERANCE)
+            )
+            if converged:
                 break
-            scan_half = min(2.0 * scan_half, _MAX_SCAN_HALF_WIDTH_URAD)
+            remaining = deadline - time.monotonic()
+            next_half = min(2.0 * scan_half, _MAX_SCAN_HALF_WIDTH_URAD)
+            next_points = 1 + 2 * round((points - 1) * next_half / (2 * scan_half))
+            if next_half == scan_half or next_points > _MAX_SCAN_POINTS:
+                break
+            if remaining <= 0:
+                interrupted = True
+                break
+            try:
+                widened = scan(next_half, next_points, min(remaining, _XOP_TIMEOUT_SECONDS))
+            except ReflectivityUnavailableError:
+                # A valid prior lobe still gives a useful intrinsic FWHM.
+                # Below we reject it if it too is missing a crossing.
+                interrupted = True
+                break
+            previous_points, previous_area = points, area
+            scan_half, points = next_half, next_points
+            x, sigma, pi, selected = widened
 
     # Validate that the requested scan captures a complete principal lobe.
     interpolated_fwhm(x, selected)
 
-    warning_messages: list[Tuple[str, str]] = []
+    if not converged:
+        warnings.append((
+            "reflectivity_window_limited",
+            f"XOP stopped at ±{scan_half:.6g} µrad before the wings and integral converged. "
+            "Integrated R covers this window only. The estimated total FWHM may depend on the scan limits.",
+        ))
     if scan_half >= _MAX_SCAN_HALF_WIDTH_URAD:
-        warning_messages.append(
+        warnings.append(
             (
                 "reflectivity_scan_capped",
                 "The adaptive XOP angular scan reached its safety cap; inspect the curve for clipped wings.",
             )
         )
     if max(max(sigma), max(pi)) > 1.05:
-        warning_messages.append(
+        warnings.append(
             (
                 "reflectivity_above_unity",
                 "The bent-crystal approximation produced peak intensity above unity; the curve is reported without renormalization.",
             )
         )
     label = "Bragg multilamellar" if geometry_index == 0 else "Laue Penning-Polder"
-    return ReflectivitySolution(
-        energy_offset_ev=x,
-        sigma=sigma,
-        pi=pi,
-        selected=selected,
+
+    # Keep the 32-entry cache bounded even when all scans reach 80,001
+    # samples. Immutable packed doubles take 8 bytes per sample per curve.
+    def packed(values: Sequence[float]) -> memoryview:
+        return memoryview(np.asarray(values, dtype=np.float64).tobytes()).cast("d")
+
+    solution = ReflectivitySolution(
+        energy_offset_ev=packed(x),
+        sigma=packed(sigma),
+        pi=packed(pi),
+        selected=packed(selected),
         model=(
             f"XOPPY {_package_version('xoppylib')} / xraylib "
             f"{_package_version('xraylib')} diff_pat bent perfect-crystal "
             f"{label} diffraction"
         ),
-        warning_messages=tuple(warning_messages),
+        warning_messages=tuple(warnings),
+        previous_scan_points=previous_points,
     )
+    if interrupted:
+        raise _RetryWidening(solution)
+    return solution
 
 
 def _solve_with_crystalpy(
@@ -678,6 +734,8 @@ def solve_crystal_reflectivity(
     )
     try:
         return _solve_cached(**arguments)
+    except _RetryWidening as partial:
+        return partial.solution
     except _ReflectivityBusyError:
         raise
     except Exception as primary_error:
@@ -704,24 +762,31 @@ def _trapezoid_integral(x: Sequence[float], y: Sequence[float]) -> float:
     )
 
 
-def _serialized_curve(solution: ReflectivitySolution) -> dict[str, object]:
-    """Return a bounded plotting payload without changing scientific metrics.
+def _display_indices(*profiles: Sequence[float]) -> list[int]:
+    """Keep the first global maximum and both half-height brackets per curve.
 
-    The solver's full-resolution arrays continue to drive FWHM, integration,
-    and convolution. Plotly only needs a representative profile, and bounding
-    this JSON payload keeps interactive rendering responsive.
+    A single omitted sub-half-height sample can join disconnected lobes.
+    Reserve those samples before decimating the rest of the common grid.
     """
+    count = len(profiles[0])
+    if count <= _MAX_SERIALIZED_CURVE_POINTS:
+        return list(range(count))
+    required = {0, count - 1}
+    for profile in profiles:
+        peak, left, right = _lobe_indices(profile)
+        required.update((peak, max(left - 1, 0), left, right, min(right + 1, count - 1)))
+    keep = np.zeros(count, dtype=bool)
+    keep[list(required)] = True
+    other = np.flatnonzero(~keep)
+    slots = _MAX_SERIALIZED_CURVE_POINTS - len(required)
+    keep[other[np.linspace(0, len(other) - 1, slots, dtype=int)]] = True
+    return np.flatnonzero(keep).tolist()
 
+
+def _serialized_curve(solution: ReflectivitySolution) -> dict[str, object]:
+    """Return a bounded plotting payload without changing scientific metrics."""
     source_points = len(solution.energy_offset_ev)
-    if source_points <= _MAX_SERIALIZED_CURVE_POINTS:
-        indices = tuple(range(source_points))
-    else:
-        final_index = source_points - 1
-        final_display_index = _MAX_SERIALIZED_CURVE_POINTS - 1
-        indices = tuple(
-            round(display_index * final_index / final_display_index)
-            for display_index in range(_MAX_SERIALIZED_CURVE_POINTS)
-        )
+    indices = _display_indices(solution.sigma, solution.pi, solution.selected)
 
     return {
         "x_axis": "energy_offset_ev",
@@ -808,6 +873,21 @@ def _top_hat_kernel(dx: float, width: float) -> Tuple[float, ...]:
     return tuple(value / normalization for value in weights)
 
 
+def _total_profile(x, selected, dx, gaussian_kernel, detector_kernel):
+    # Pad before the first convolution so neither kernel loses its wings.
+    padding = len(gaussian_kernel) // 2 + len(detector_kernel) // 2 + 4
+    zeroes = (0.0,) * padding
+    total_x = (
+        tuple(x[0] - dx * offset for offset in range(padding, 0, -1))
+        + tuple(x)
+        + tuple(x[-1] + dx * offset for offset in range(1, padding + 1))
+    )
+    broadened = _convolve_same(zeroes + tuple(selected) + zeroes, gaussian_kernel)
+    response = _convolve_same(broadened, detector_kernel)
+    crossings = _half_height_crossings(total_x, response)
+    return total_x, response, crossings
+
+
 def _enrich_with_intrinsic_resolution_unbounded(
     config: DXASConfig,
     result: CalculationResult,
@@ -861,7 +941,9 @@ def _enrich_with_intrinsic_resolution_unbounded(
             )
         )
     try:
-        intrinsic_ev = interpolated_fwhm(x, selected)
+        left, right = _half_height_crossings(x, selected)
+        intrinsic_ev = right - left
+        curve["half_height_ev"] = [left, right]
         theta = math.radians(result.bragg_angle_deg)
         intrinsic_urad = (
             intrinsic_ev
@@ -870,8 +952,7 @@ def _enrich_with_intrinsic_resolution_unbounded(
             * 1.0e6
         )
         intrinsic_urad = _finite_float(intrinsic_urad, "intrinsic angular width")
-        dx_values = [right - left for left, right in zip(x, x[1:])]
-        dx = _finite_float(sum(dx_values) / len(dx_values), "reflectivity grid spacing")
+        dx = _finite_float((x[-1] - x[0]) / (len(x) - 1), "reflectivity grid spacing")
         if dx <= 0.0:
             raise ValueError("Reflectivity grid spacing must be positive")
         reflectivity_peak = _finite_float(max(selected), "reflectivity peak")
@@ -892,17 +973,8 @@ def _enrich_with_intrinsic_resolution_unbounded(
             warnings=tuple(warnings) + (issue,),
         )
 
-    try:
-        source_ev = source_size_resolution_ev_fwhm(config, result)
-    except (ValueError, OverflowError, ZeroDivisionError) as exc:
-        warnings.append(
-            CalculationIssue(
-                level="warning",
-                code="source_size_resolution_unavailable",
-                message=f"Source-size energy resolution could not be calculated: {exc}",
-                field="source_size_um",
-            )
-        )
+    source_ev = result.source_size_resolution_ev_fwhm
+    if source_ev is None:
         return replace(
             result,
             crystal_intrinsic_resolution_ev_fwhm=intrinsic_ev,
@@ -919,19 +991,34 @@ def _enrich_with_intrinsic_resolution_unbounded(
     try:
         gaussian_kernel = _gaussian_kernel(dx, source_ev)
         detector_kernel = _top_hat_kernel(dx, result.detector_sampling_ev_per_pixel)
-        # Convolution broadens beyond the reflectivity scan.  Explicit zero
-        # padding prevents valid broad responses from losing half-height
-        # crossings at the original XOP grid boundaries.
-        padding = len(gaussian_kernel) // 2 + len(detector_kernel) // 2 + 4
-        padded_selected = (0.0,) * padding + tuple(selected) + (0.0,) * padding
-        total_x = (
-            tuple(x[0] - dx * offset for offset in range(padding, 0, -1))
-            + tuple(x)
-            + tuple(x[-1] + dx * offset for offset in range(1, padding + 1))
+        total_x, total_response, crossings = _total_profile(
+            x, selected, dx, gaussian_kernel, detector_kernel
         )
-        source_broadened = _convolve_same(padded_selected, gaussian_kernel)
-        total_response = _convolve_same(source_broadened, detector_kernel)
-        total_ev = interpolated_fwhm(total_x, total_response)
+        total_ev = crossings[1] - crossings[0]
+        # The total depends on the detector and source, not just the cached
+        # crystal. Restrict this scan to its prior window and check the change.
+        if solution.previous_scan_points:
+            trim = (len(x) - solution.previous_scan_points) // 2
+            try:
+                _, _, prior = _total_profile(
+                    x[trim:-trim], selected[trim:-trim], dx, gaussian_kernel, detector_kernel
+                )
+                stable = math.isclose(total_ev, prior[1] - prior[0], rel_tol=_WINDOW_RELATIVE_TOLERANCE)
+            except ValueError:
+                stable = False
+            if not stable:
+                warnings.append(CalculationIssue(
+                    "warning", "total_resolution_window_sensitive",
+                    "The total FWHM did not stabilize within 0.25% between the last two scan windows.",
+                ))
+        peak = max(total_response)
+        display = _display_indices(total_response)
+        curve["total"] = {
+            "x": [total_x[index] for index in display],
+            "normalized": [total_response[index] / peak for index in display],
+            "half_height_ev": list(crossings),
+            "source_points": len(total_x),
+        }
     except Exception as exc:
         warnings.append(
             CalculationIssue(
@@ -986,6 +1073,18 @@ def enrich_with_intrinsic_resolution(
     solver: ReflectivitySolver = solve_crystal_reflectivity,
 ) -> CalculationResult:
     """Enrich geometry while bounding the full solver-and-convolution path."""
+
+    # The source term only needs the geometry. Keep it on partial results,
+    # including failed solvers and requests that cannot acquire a worker.
+    try:
+        source_ev = source_size_resolution_ev_fwhm(config, result)
+        result = replace(result, source_size_resolution_ev_fwhm=source_ev)
+    except (ValueError, OverflowError, ZeroDivisionError) as exc:
+        issue = CalculationIssue(
+            "warning", "source_size_resolution_unavailable",
+            f"Source-size energy resolution could not be calculated: {exc}", "source_size_um",
+        )
+        result = replace(result, source_size_resolution_ev_fwhm=None, warnings=result.warnings + (issue,))
 
     acquired = _ENRICHMENT_CONCURRENCY.acquire(
         timeout=_ENRICHMENT_ACQUIRE_TIMEOUT_SECONDS

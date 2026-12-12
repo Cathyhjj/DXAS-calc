@@ -18,6 +18,10 @@ Web client
   conversion.
 - `dxascalc/calculator.py` owns deterministic Bragg/Laue geometry calculations.
   It has no plotting, widgets, global state, network calls, or file I/O.
+- `dxascalc/planning.py` uses the matching geometry result to trace the fan,
+  check apertures and solve for detector placement. Planning options are
+  independent of the immutable scientific configuration. See
+  [Planning a DXAS setup](PLANNING.md) for units and validation.
 - `dxascalc/reflectivity.py` owns numerical curve analysis, source/detector
   response convolution, and the isolated XOP subprocess adapter. External
   execution is never imported into the geometry calculator.
@@ -58,3 +62,11 @@ preset, file load, and diagram p/q commits submit through the same session.
 The last accepted geometry, metrics, reflectivity curve, warnings, and model
 provenance remain together while a changed draft is visibly stale. Display-only
 actions do not submit to `/api/calculate`.
+
+The session keeps the previous distinct accepted setup for comparison.
+The planner debounces changes to its own inputs, associates every response
+with its originating request, and discards stale checks. `/api/plan` runs
+geometry only. Previews and sweeps call `/api/evaluate` one point at a time
+and keep their results separate from the accepted calculation. A sweep stops
+on leaving its view or invalidating its inputs. Applying a candidate goes
+through the normal calculation session and requests the full curves again.

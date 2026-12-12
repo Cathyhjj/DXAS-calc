@@ -1,0 +1,128 @@
+/* Experiment planning uses the same compact controls as the inspector. */
+.workspace__main { container: workbench / inline-size; }
+.workbench-navigation { display:grid; grid-template-columns: 1.18fr .7fr .8fr 1.22fr 1.15fr; }
+.workbench-navigation button { min-width: 0; padding-inline: 4px; }
+.optics-setup-caption { display:block; color: var(--text-soft); font-size: 12px; margin-top: 3px; }
+.plan-stack, .plan-card { display:grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width:0; }
+.plan-stack { font-size:13px; line-height:1.45; color:var(--text-soft); }
+.plan-card {
+  border: 1px solid var(--border); border-radius:12px; background:var(--surface);
+  padding:18px 20px; align-content:start; box-shadow:var(--shadow-soft);
+  color:var(--text-soft); font-size:13px;
+}
+.plan-card h2 { margin:0; font-size:16px; color:var(--text); display:flex; align-items:center; gap:6px; }
+.plan-card h2 svg { color:var(--violet); }
+.plan-stack p { margin:0; line-height:1.5; overflow-wrap:anywhere; }
+.plan-card b, .plan-card strong, .plan-summary b { color:var(--text); font-weight:600; }
+.plan-row, .edge-quick {
+  display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between;
+  gap:6px 14px; font-size:13px; font-variant-numeric:tabular-nums;
+}
+.edge-quick { color:var(--text-soft); font-size:11px; gap:2px 6px; }
+.edge-quick .text-button { margin-left:auto; min-height:24px; font-size:11px; }
+.plan-fields, .plan-values, .sweep-axis { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
+.plan-values { background:var(--surface-soft); border-radius:8px; padding:12px; font-variant-numeric:tabular-nums; }
+.plan-values span, .plan-field { display:grid; align-content:start; gap:5px; font-weight:500; font-size:12px; }
+.plan-values b { font-size:14px; overflow-wrap:anywhere; }
+.plan-field { min-width:0; color:var(--text); grid-template-columns:minmax(0,1fr); }
+.plan-field input, .plan-card select {
+  display:block; min-width:0; max-width:100%; color:var(--text); background:var(--surface);
+  border:1px solid var(--border-strong); border-radius:7px; padding:7px 10px; min-height:36px;
+  font-size:13px; font-variant-numeric:tabular-nums;
+}
+.plan-field input::placeholder { color:var(--text-faint); }
+.plan-field input:focus, .plan-card select:focus { border-color:var(--violet); }
+.plan-field input[aria-invalid="true"] { border-color:var(--amber); background:var(--amber-soft); }
+.plan-hint { align-self:center; grid-column:span 2; }
+.plan-candidate { border-top:1px solid var(--border); padding-top:12px; display:grid; gap:8px; }
+.plan-candidate strong { font-size:16px; color:var(--violet-strong); }
+.plan-note, .plan-caution { padding:10px 12px; border-radius:7px; background:var(--surface-violet); color:#5d427e; }
+.plan-caution { background:var(--amber-soft); color:var(--amber); }
+.plan-caution svg { margin-right:4px; vertical-align:middle; }
+.plan-gauge { height:8px; border-radius:3px; overflow:hidden; background:var(--surface-soft); }
+.plan-gauge span { height:100%; display:block; }
+.plan-plot { height:270px; min-width:0; width:100%; }
+.plan-summary { padding:6px 16px; border-top:1px solid var(--border); color:var(--text-soft); font-size:12px; }
+.plan-summary .plan-row { font-size:12px; }
+.plan-summary b { margin-left:4px; }
+.plan-summary p { margin:5px 0; }
+.sweep-axis { grid-template-columns:1.7fr 1fr 1fr .75fr; }
+.sweep-table { overflow:auto; max-height:420px; border:1px solid var(--border); border-radius:8px; }
+.sweep-table table { width:100%; border-collapse:collapse; text-align:right; font-variant-numeric:tabular-nums; font-size:12px; }
+.sweep-table th { font-weight:600; background:var(--surface-soft); position:sticky; top:0; }
+.sweep-table td, .sweep-table th { border-bottom:1px solid var(--border); padding:7px; min-width:70px; }
+.sweep-table td:first-child, .sweep-table th:first-child { text-align:left; position:sticky; left:0; background:var(--surface); }
+.sweep-table th:first-child { z-index:1; background:var(--surface-soft); }
+.sweep-table tbody tr { cursor:pointer; }
+.sweep-table tbody tr:hover td, .sweep-table tbody tr[data-selected="true"] td { background:var(--surface-violet); }
+.sweep-table td:last-child { min-width:110px; text-align:left; }
+.plan-card .frontier-label { color:var(--green); }
+.comparison-panel__models summary { margin:0 15px 10px; font-size:12px; font-weight:600; cursor:pointer; }
+.comparison-intro > .button { margin-left:0; }
+.comparison-intro > div { flex:1 1 220px; }
+.results-strip__heading { align-items:center; padding:9px 16px 4px; }
+.results-strip__metrics .result-metric { padding-block:9px; }
+@container workbench (max-width: 690px) {
+  .plan-card { padding:14px; }
+  .plan-fields, .plan-values, .sweep-axis { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .plan-values span:last-child, .plan-fields > :only-child { grid-column:1 / -1; }
+  .plan-fields .plan-hint { grid-column:auto; font-size:12px; }
+  .workbench-navigation button { font-size:12px; min-height:42px; }
+}
+@container workbench (max-width: 475px) {
+  .workbench-navigation { gap:2px; grid-template-columns:1.1fr .76fr .86fr 1.26fr 1fr; }
+  .workbench-navigation button { font-size:11px; padding:3px; gap:2px; }
+  .plan-card .plan-row { gap:8px; }
+  .plan-card { gap:10px; padding:12px; }
+  .plan-card select, .plan-field input { min-height:40px; padding:6px; }
+  .plan-fields,.plan-values,.sweep-axis { gap:10px; }
+  .plan-values span:first-child,.plan-fields > :first-child,.sweep-axis > :first-child { grid-column:1 / -1; }
+  .plan-fields .plan-hint { grid-column:1 / -1; }
+  .plan-values { grid-template-columns:1fr; }
+  .plan-values span { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .plan-values b { text-align:right; font-size:13px; }
+  .plan-summary .plan-row { gap:3px 8px; }
+  .sweep-axis { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .plan-plot { height:235px; }
+}
+@media (min-width:901px) {
+  .inspector__submit { display:none; }
+  .inspector__submit:has(.submit-error), .inspector__submit:has(p) { display:block; }
+  .inspector__submit > :not(p) { display:none; }
+  .header-preset { min-width:190px; }
+}
+@media (min-width:901px) and (max-height:800px) {
+  .app-header { min-height:60px; padding-block:7px; }
+  .app-main { padding-top:10px; }
+  .workspace__main, .workbench-view { gap:9px; }
+  .canvas-panel__topbar { padding:6px 14px; }
+  .result-metric__value { margin-top:5px; font-size:26px; }
+  .results-strip__metrics .result-metric { padding-block:5px; }
+  .canvas-panel__footer, .plan-summary { padding-block:5px; }
+}
+@media (max-width:900px) {
+  .workbench-view:not([hidden]) > .results-strip { order:-1; }
+  .inspector__submit { grid-template-columns:1fr auto; padding:8px 12px; gap:6px 12px; align-items:center; }
+  .inspector__submit > p, .inspector__submit > .submit-status { grid-column:1 / -1; }
+  .inspector__submit > .submit-status:not(:has(button)) { display:none; }
+  .result-metric__value { font-size:25px; }
+  .results-strip__metrics .result-metric, .results-strip__angles .result-metric { padding:9px 12px; }
+  .plan-field input, .plan-card select { font-size:16px; }
+}
+@media(max-width:380px){
+  .workbench-navigation button { font-size:10px; }
+  .plan-card .plan-row > * { max-width:100%; }
+}
+@container workbench (min-width: 800px) {
+  .experiment { grid-template-columns: minmax(0,1.1fr) minmax(0,1fr); }
+  .experiment > :not(.find-q, .energy-target) { grid-column:1 / -1; }
+  .experiment .energy-target .plan-values { grid-template-columns:1fr; gap:6px; }
+  .experiment .energy-target .plan-values span { display:flex; gap:6px; align-items:center; justify-content:space-between; }
+  .experiment .plan-card { padding:15px 16px; gap:10px; }
+  .experiment .find-q .plan-fields { grid-template-columns:minmax(130px,1fr) 1.7fr; }
+  .experiment .plan-hint { grid-column:auto; font-size:12px; }
+  .experiment .energy-target .plan-fields { gap:7px; }
+}
+@media (max-width:900px) {
+  .plan-card .button { min-height:37px; }
+}

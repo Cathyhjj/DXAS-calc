@@ -1,4 +1,5 @@
 import { DEFAULT_CONFIG, NUMERIC_FIELDS } from "./configurationFile.js";
+import { readWorkspace } from "./planning.js";
 import { evInputToKev, kevToEvInput } from "./energyUnits.js";
 import { DETECTOR_DISTANCE_MODES, isDetectorDistanceMode } from "./detectorProjection.js";
 
@@ -43,6 +44,7 @@ export function readDraft(storage) {
         : kevToEvInput(config.energy_kev);
     return {
       config,
+      ...(payload.workspace ? { workspace: readWorkspace(payload.workspace) } : {}),
       energyInputEv,
       thicknessEdited: payload.thicknessEdited === true,
       detectorDistanceMode: isDetectorDistanceMode(payload.detectorDistanceMode)
@@ -56,7 +58,7 @@ export function readDraft(storage) {
 
 export function writeDraft(
   storage,
-  { config, energyInputEv, thicknessEdited, detectorDistanceMode = DETECTOR_DISTANCE_MODES.RAY },
+  { config, energyInputEv, thicknessEdited, detectorDistanceMode = DETECTOR_DISTANCE_MODES.RAY, workspace },
 ) {
   try {
     if (!storage) return false;
@@ -64,6 +66,7 @@ export function writeDraft(
       STORAGE_KEY,
       JSON.stringify({
         version: 1,
+        workspace: readWorkspace(workspace),
         config,
         energyInputEv,
         thicknessEdited,

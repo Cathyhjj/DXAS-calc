@@ -21,7 +21,7 @@ dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEv
 dom.window.HTMLElement.prototype.scrollIntoView = function () {};
 const { createElement, act } = await import("react");
 const { createRoot } = await import("react-dom/client");
-let App, temp, root, requests, nextCalculation;
+let App, temp, root, requests, nextCalculation, planRequests, evaluations;
 const originalFetch = globalThis.fetch;
 const query = (selector) => document.querySelector(selector);
 const response = (payload, status = 200) => ({ ok: status === 200, status, json: async () => payload });
@@ -32,6 +32,14 @@ const success = () => response({ result: resultFor() });
 const readDistance = (target) => Number(query(`[data-testid='${target}-distance-readout']`).getAttribute("aria-valuenow"));
 const click = async (element) => { assert.ok(element); await act(async () => element.click()); };
 const button = (text) => [...document.querySelectorAll("button")].find((node) => node.textContent.trim() === text);
+const select = async (id, value) => {
+  const field = document.getElementById(id);
+  await act(async () => {
+    field.value = value;
+    assert.equal(field.value, value);
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+};
 const edit = async (id, value) => {
   const input = document.getElementById(id);
   assert.ok(input, id);
@@ -78,10 +86,26 @@ before(async () => {
 async function mount() {
   dom.window.localStorage.clear();
   requests = [];
+  planRequests = [];
+  evaluations = [];
   nextCalculation = null;
   globalThis.fetch = async (url, options) => {
     if (url === "/api/presets") return response({ presets: [{ id: "bragg-si111-legacy-safe", name: "Bragg · Si(111)", config: DEFAULT_CONFIG }] });
-    if (url === "/api/absorption-edges") return response({ elements: [] });
+    if (url === "/api/absorption-edges") return response({ elements: [
+      { symbol: "Fe", atomic_number: 26, edges_kev: { K: 7.112 } },
+      { symbol: "Pt", atomic_number: 78, edges_kev: { K: 78.395, L3: 11.564 } },
+    ] });
+    if (url === "/api/plan" || url === "/api/evaluate") {
+      const body = JSON.parse(options.body);
+      const plan = { trace_valid: true, monotonic: true, pixels_across_beam: 218,
+        candidates: body.options.target_ev_per_pixel ? [{ q_m: 2, beam_width_mm: 14 }] : [] };
+      if (url === "/api/plan") {
+        planRequests.push(body);
+        return response({ result: plan });
+      }
+      evaluations.push(body);
+      return response({ result: { ...resultFor(), detector_sampling_ev_per_pixel: 0.5, plan } });
+    }
     assert.equal(url, "/api/calculate");
     const config = JSON.parse(options.body);
     requests.push(config);
@@ -97,6 +121,172 @@ async function mount() {
 
 afterEach(async () => { if (root) { await act(async () => root.unmount()); root = null; } });
 after(async () => { globalThis.fetch = originalFetch; dom.window.close(); if (temp) await rm(temp, { recursive: true }); });
+
+test("Revert and preset Undo recover the selected edge, reference and window", async () => {
+  await mount();
+  await select("edge-select", "L3");
+  await select("element-select", "Pt");
+  await recalculate();
+  assert.equal(requests.at(-1).energy_kev, 11.564);
+  await click(button("Plan"));
+  await edit("plan-low", -20);
+  await edit("plan-high", 60);
+  const checkEdge = () => {
+    assert.equal(query("#element-select").value, "Pt");
+    assert.equal(query("#edge-select").value, "L3");
+    assert.equal(query("#energy").value, "11564");
+    assert.equal(query("#plan-reference_ev").value, "11564");
+    assert.equal(query("#plan-low").value, "-20");
+    assert.equal(query("#plan-high").value, "60");
+  };
+  await select("edge-select", "K");
+  await select("element-select", "Fe");
+  assert.equal(query("#plan-reference_ev").value, "7112");
+  await click(button("Revert"));
+  checkEdge();
+  assert.equal(requests.length, 2);
+  await select("preset-select", "bragg-si111-legacy-safe");
+  assert.equal(query("#element-select").value, "");
+  assert.equal(query("#plan-low").value, "");
+  await click(button("Undo"));
+  checkEdge();
+  assert.equal(requests.at(-1).energy_kev, 11.564);
+  await edit("energy", 11000);
+  assert.equal(query("#element-select").value, "");
+  await click(button("Revert"));
+  checkEdge();
+});
+
+const submitProjection = async (value, modifiers = {}) => {
+  const field = query("#detector-distance");
+  await act(async () => field.focus());
+  await edit(field.id, value);
+  await act(async () => field.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...modifiers })));
+};
+
+for (const [mode, modifier, factor] of [["parallel", "ctrlKey", Math.cos], ["perpendicular", "metaKey", Math.sin]]) {
+  test(`${modifier}+Enter submits the new ${mode} projection exactly once`, async () => {
+    await mount();
+    await click(query("#detector-toggle"));
+    await select("detector-distance-mode", mode);
+    await submitProjection("1.23", { [modifier]: true });
+    const q = 1.23 / factor(2 * resultFor().bragg_angle_deg * Math.PI / 180);
+    assert.equal(requests.length, 2);
+    assert.ok(Math.abs(requests[1].detector_distance_m - q) < 1e-10);
+    assert.match(query(".canvas-panel").textContent, /Calculation ready/);
+    await submitProjection("0", { [modifier]: true });
+    assert.equal(requests.length, 2, "an invalid projection must not submit the previous q");
+    assert.equal(query("#detector-distance").getAttribute("aria-invalid"), "true");
+    await submitProjection("1.10");
+    assert.equal(requests.length, 2, "plain Enter only commits the input");
+    assert.ok(button("Revert"));
+  });
+}
+
+test("pinning the last calculation while editing leaves the draft intact", async () => {
+  await mount();
+  await edit("energy", 8800);
+  await click(button("Compare setups"));
+  await click(button("Pin last calculated result"));
+  assert.equal(requests.length, 1);
+  assert.equal(query("#energy").value, "8800");
+  assert.ok(query(".comparison-panel__actions button").disabled);
+  await recalculate();
+  const cells = [...document.querySelectorAll(".comparison-panel__inputs [role=cell]")];
+  assert.deepEqual(cells.map(cell => cell.textContent), ["Photon energy", "8000", "8800", "eV"]);
+});
+
+test("Compare to previous skips repeats and errors, then Restore and Undo recover both setups", async () => {
+  await mount();
+  await select("element-select", "Fe");
+  await recalculate();
+  await edit("energy", 8300);
+  await recalculate();
+  await recalculate();
+  await edit("energy", 1);
+  await recalculate();
+  await click(button("Revert"));
+  await click(button("Compare setups"));
+  await click(button("Compare to previous"));
+  assert.match(query(".comparison-panel__inputs").textContent, /7112.*8300/);
+  await click(button("Restore baseline"));
+  assert.equal(requests.at(-1).energy_kev, 7.112);
+  assert.equal(query("#element-select").value, "Fe");
+  assert.equal(query("#energy").value, "7112");
+  await click(button("Undo"));
+  assert.equal(requests.at(-1).energy_kev, 8.3);
+  assert.equal(query("#element-select").value, "");
+  assert.equal(query("#energy").value, "8300");
+});
+
+test("Revert and Restore baseline keep the current experimental limits and independent reference", async () => {
+  await mount();
+  await click(button("Pin calculated result"));
+  await click(button("Plan"));
+  await edit("plan-reference_ev", 7995);
+  await edit("plan-low", -30);
+  await edit("plan-high", 70);
+  await edit("plan-width", 13);
+  await edit("detector-distance", 2);
+  await click(button("Revert"));
+  assert.equal(query("#plan-reference_ev").value, "7995");
+  await edit("detector-distance", 1.8);
+  await recalculate();
+  await click(button("Compare setups"));
+  await click(button("Restore baseline"));
+  assert.equal(requests.at(-1).detector_distance_m, 1.5);
+  await click(button("Plan"));
+  assert.equal(query("#plan-reference_ev").value, "7995");
+  assert.equal(query("#plan-width").value, "13");
+  assert.equal(query("#plan-low").value, "-30");
+  assert.equal(query("#plan-high").value, "70");
+  assert.ok(button("Undo"));
+  await edit("plan-width", 14);
+  assert.equal(button("Undo"), undefined);
+});
+
+test("a delayed file load cannot overwrite a newer change to planning limits", async () => {
+  await mount();
+  await click(button("Plan"));
+  const input = query("input[type='file']");
+  let complete;
+  const pending = new Promise(resolve => { complete = resolve; });
+  Object.defineProperty(input, "files", { configurable: true, value: [{ size: 300, text: () => pending }] });
+  await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+  await edit("plan-width", 14);
+  await act(async () => complete(serializeConfiguration(DEFAULT_CONFIG)));
+  assert.equal(query("#plan-width").value, "14");
+  assert.match(query(".app-status").textContent, /Inputs changed/);
+  assert.equal(requests.length, 1);
+});
+
+test("planning previews q with the edge window and only Apply changes the calculation", async () => {
+  await mount();
+  await select("element-select", "Fe");
+  await recalculate();
+  await click(button("Plan"));
+  await edit("plan-low", -20);
+  await edit("plan-high", 60);
+  await edit("plan-target_ev_per_pixel", 0.5);
+  // Wait for the debounced planning request, not for a full optical calculation.
+  await act(async () => {
+    for (let i = 0; i < 40 && !planRequests.at(-1)?.options.target_ev_per_pixel; i++)
+      await new Promise(resolve => setTimeout(resolve, 25));
+  });
+  const plan = planRequests.at(-1);
+  assert.deepEqual(plan.options, { pixel_direction: 1, window_min_ev: 7092, window_max_ev: 7172, target_ev_per_pixel: 0.5 });
+  await click(button("Preview"));
+  assert.deepEqual(evaluations, [{ options: plan.options, config: { ...plan.config, detector_distance_m: 2 } }]);
+  assert.equal(requests.length, 2);
+  assert.equal(query("#detector-distance").value, "1.5");
+  await click(button("Apply q"));
+  assert.equal(requests.length, 3);
+  assert.deepEqual(requests.at(-1), evaluations[0].config);
+  assert.equal(query("#element-select").value, "Fe");
+  await click(button("Undo"));
+  assert.equal(requests.at(-1).detector_distance_m, 1.5);
+});
 
 test("failed diagram edit then Revert restores canvas, inspector and result currency", async () => {
   await mount();

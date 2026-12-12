@@ -19,6 +19,9 @@ import {
   IconArrowBackUp,
   IconX,
 } from "@tabler/icons-react";
+import { ExperimentPlan, PlanSummary, usePlan } from "./components/ExperimentPlan.jsx";
+import { ParameterSweep } from "./components/ParameterSweep.jsx";
+import { EMPTY_PLAN } from "./lib/planning.js";
 import { AboutDialog } from "./components/AboutDialog.jsx";
 import { ComparisonPanel } from "./components/ComparisonPanel.jsx";
 import { InspectorSection } from "./components/InspectorSection.jsx";
@@ -31,7 +34,7 @@ import {
   DEFAULT_CONFIG,
   NUMERIC_FIELDS,
   configurationFilename,
-  parseConfiguration,
+  parseSetup,
   serializeConfiguration,
 } from "./lib/configurationFile.js";
 import { evInputToKev, kevToEvInput } from "./lib/energyUnits.js";
@@ -157,8 +160,20 @@ export function App() {
   const [edgeElements, setEdgeElements] = useState([]);
   const [edgeCatalogLoading, setEdgeCatalogLoading] = useState(true);
   const [edgeCatalogError, setEdgeCatalogError] = useState("");
-  const [selectedEdge, setSelectedEdge] = useState("K");
-  const [selectedElement, setSelectedElement] = useState("");
+  const [selectedEdge, setSelectedEdge] = useState(restoredDraft?.workspace?.edge ?? "K");
+  const [selectedElement, setSelectedElement] = useState(restoredDraft?.workspace?.element ?? "");
+  const [planning, setPlanning] = useState(restoredDraft?.workspace?.plan ?? EMPTY_PLAN);
+  const analysis = usePlan(calculatedConfig, planning);
+  const workspace = useMemo(() => ({ element: selectedElement, edge: selectedEdge, plan: planning }),
+    [selectedElement, selectedEdge, planning]);
+  const workspaceInputs = useRef(workspace);
+  workspaceInputs.current = workspace;
+  const restoreWorkspace = useCallback((saved) => {
+    workspaceInputs.current = saved ?? { element: "", edge: "K", plan: EMPTY_PLAN };
+    setSelectedElement(workspaceInputs.current.element);
+    setSelectedEdge(workspaceInputs.current.edge);
+    setPlanning(workspaceInputs.current.plan);
+  }, []);
   const [baseline, setBaseline] = useState(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [fileMessage, setFileMessage] = useState(() => restoredDraft
@@ -177,7 +192,6 @@ export function App() {
   const configurationInputRef = useRef(null);
   const aboutCloseButtonRef = useRef(null);
   const aboutDialogRef = useRef(null);
-  const comparisonRef = useRef(null);
   const thicknessEditedRef = useRef(restoredDraft?.thicknessEdited ?? false);
   const fileLoadSequenceRef = useRef(0);
 
@@ -230,9 +244,9 @@ export function App() {
   useEffect(() => {
     setDraftSaved(writeDraft(browserStorage(), {
       config, energyInputEv, thicknessEdited: thicknessEditedRef.current,
-      detectorDistanceMode,
+      detectorDistanceMode, workspace,
     }));
-  }, [config, energyInputEv, detectorDistanceMode]);
+  }, [config, energyInputEv, detectorDistanceMode, workspace]);
 
   useEffect(() => {
     if (draftSaved || !calculation.revision) return undefined;
@@ -244,6 +258,7 @@ export function App() {
   const calculate = useCallback(async (candidate) => {
     const outcome = await sessionRef.current.submit(candidate, {
       thicknessEdited: thicknessEditedRef.current,
+      workspace: workspaceInputs.current,
     });
     if (outcome.kind === "invalid" && outcome.owned) {
       const nextSections = {};
@@ -258,10 +273,10 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!fileMessage || fileMessage.kind === "error" || fileMessage.canUndo) return undefined;
+    if (!fileMessage || fileMessage.kind === "error" || (fileMessage.canUndo && replacementUndo)) return undefined;
     const timer = window.setTimeout(() => setFileMessage(null), 7000);
     return () => window.clearTimeout(timer);
-  }, [fileMessage]);
+  }, [fileMessage, replacementUndo]);
 
   useEffect(() => {
     // CSS hides one pane on small screens; Plotly must measure its visible size
@@ -458,6 +473,7 @@ export function App() {
   );
 
   const handleEdgeChange = useCallback((edge) => {
+    setReplacementUndo(null);
     setSelectedEdge(edge);
     if (!selectedElement) return;
     const element = edgeElements.find((item) => item.symbol === selectedElement);
@@ -466,20 +482,30 @@ export function App() {
       setSelectedElement("");
       return;
     }
+    setPlanning(old => ({ ...old, reference_ev: kevToEvInput(energy) }));
     setEnergyInputEv(kevToEvInput(energy));
     handleFieldChange("energy_kev", energy);
   }, [edgeElements, handleFieldChange, selectedElement]);
 
   const handleElementChange = useCallback((symbol) => {
+    setReplacementUndo(null);
     setSelectedElement(symbol);
     if (!symbol) return;
     const element = edgeElements.find((item) => item.symbol === symbol);
     const energy = Number(element?.edges_kev?.[selectedEdge]);
     if (Number.isFinite(energy) && energy > 0) {
+      setPlanning(old => ({ ...old, reference_ev: kevToEvInput(energy) }));
       setEnergyInputEv(kevToEvInput(energy));
       handleFieldChange("energy_kev", energy);
     }
   }, [edgeElements, handleFieldChange, selectedEdge]);
+
+  const rememberInputs = useCallback(() => {
+    setReplacementUndo({
+      config: { ...configRef.current }, energyInputEv,
+      thicknessEdited: thicknessEditedRef.current, workspace: workspaceInputs.current,
+    });
+  }, [energyInputEv]);
 
   const handleGeometryChange = useCallback(
     (geometry) => {
@@ -505,16 +531,16 @@ export function App() {
       const preset = presets.find((item) => item.id === presetId);
       if (!preset?.config) return;
       setCanvasResetRevision((value) => value + 1);
-      setReplacementUndo({ config: { ...configRef.current }, energyInputEv, thicknessEdited: thicknessEditedRef.current });
+      rememberInputs();
       setFileMessage({ kind: "success", text: `Loaded ${preset.name}.`, canUndo: true });
       const next = cloneConfig(preset.config);
       thicknessEditedRef.current = false;
       commitConfig(next);
       setEnergyInputEv(kevToEvInput(next.energy_kev));
-      setSelectedElement("");
+      restoreWorkspace({ element: "", edge: "K", plan: { ...workspaceInputs.current.plan, reference_ev: "", low: "", high: "" } });
       void calculate(next);
     },
-    [calculate, commitConfig, presets, energyInputEv],
+    [calculate, commitConfig, presets, rememberInputs, restoreWorkspace],
   );
 
   const handleDiagramDistanceChange = useCallback(
@@ -544,18 +570,17 @@ export function App() {
 
   const handleReset = useCallback(() => {
     setCanvasResetRevision((value) => value + 1);
-    setReplacementUndo({ config: { ...configRef.current }, energyInputEv, thicknessEdited: thicknessEditedRef.current });
+    rememberInputs();
     const next = cloneConfig(DEFAULT_CONFIG);
     thicknessEditedRef.current = false;
     commitConfig(next);
     setEnergyInputEv(kevToEvInput(next.energy_kev));
-    setSelectedElement("");
-    setSelectedEdge("K");
+    restoreWorkspace();
     setSelectedPresetId("bragg-si111-legacy-safe");
     setMenuOpen(false);
     setFileMessage({ kind: "success", text: "Default Bragg setup restored.", canUndo: true });
     void calculate(next);
-  }, [calculate, commitConfig, energyInputEv]);
+  }, [calculate, commitConfig, rememberInputs, restoreWorkspace]);
 
   const handleUndoReplacement = useCallback(() => {
     if (!replacementUndo) return;
@@ -564,21 +589,32 @@ export function App() {
     thicknessEditedRef.current = replacementUndo.thicknessEdited;
     commitConfig(replacementUndo.config);
     setEnergyInputEv(replacementUndo.energyInputEv);
-    setSelectedElement("");
+    restoreWorkspace(replacementUndo.workspace);
     setSelectedPresetId("");
     setReplacementUndo(null);
     setFileMessage({ kind: "success", text: "Previous inputs restored." });
     void calculate(replacementUndo.config);
-  }, [calculate, commitConfig, replacementUndo]);
+  }, [calculate, commitConfig, replacementUndo, restoreWorkspace]);
 
   const handleRevert = useCallback(() => {
     const accepted = sessionRef.current.read().accepted;
     if (!accepted) return;
+    const energyChanged = Number(configRef.current.energy_kev) !== accepted.canonicalConfig.energy_kev;
     sessionRef.current.cancel();
     thicknessEditedRef.current = accepted.metadata?.thicknessEdited === true;
     commitConfig(cloneConfig(accepted.canonicalConfig));
     setEnergyInputEv(kevToEvInput(accepted.canonicalConfig.energy_kev));
-    setSelectedElement("");
+    if (energyChanged) {
+      const last = accepted.metadata?.workspace;
+      const current = workspaceInputs.current;
+      // Only an edge selection auto-fills the reference. A manual change of
+      // center leaves the user's independent target window in place.
+      if (current.element && (current.element !== last?.element || current.edge !== last?.edge)) {
+        setPlanning(old => ({ ...old, reference_ev: last?.plan.reference_ev || kevToEvInput(accepted.canonicalConfig.energy_kev) }));
+      }
+      setSelectedElement(last?.element ?? "");
+      setSelectedEdge(last?.edge ?? "K");
+    }
     setSelectedPresetId("");
     setReplacementUndo(null);
   }, [commitConfig]);
@@ -586,7 +622,7 @@ export function App() {
   const handleSaveConfiguration = useCallback(() => {
     setMenuOpen(false);
     try {
-      const contents = serializeConfiguration(configRef.current);
+      const contents = serializeConfiguration(configRef.current, workspaceInputs.current);
       const filename = configurationFilename(configRef.current);
       const url = URL.createObjectURL(new Blob([contents], { type: "application/json" }));
       const link = document.createElement("a");
@@ -608,22 +644,23 @@ export function App() {
     if (!file) return;
     const sequence = ++fileLoadSequenceRef.current;
     const revision = sessionRef.current.read().revision;
+    const openingWorkspace = workspaceInputs.current;
     try {
       if (file.size > 64 * 1024) {
         throw new Error("Configuration files must be smaller than 64 KB.");
       }
-      const next = parseConfiguration(await file.text());
+      const { config: next, workspace: saved } = parseSetup(await file.text());
       if (sequence !== fileLoadSequenceRef.current) return;
-      if (revision !== sessionRef.current.read().revision) {
+      if (revision !== sessionRef.current.read().revision || openingWorkspace !== workspaceInputs.current) {
         setFileMessage({ kind: "error", text: "Inputs changed while the file was opening. Load it again to replace them." });
         return;
       }
-      setReplacementUndo({ config: { ...configRef.current }, energyInputEv, thicknessEdited: thicknessEditedRef.current });
+      rememberInputs();
       thicknessEditedRef.current = true;
       setCanvasResetRevision((value) => value + 1);
       commitConfig(next);
       setEnergyInputEv(kevToEvInput(next.energy_kev));
-      setSelectedElement("");
+      restoreWorkspace(saved);
       setSelectedPresetId("");
       setFileMessage({ kind: "success", text: `Loaded ${file.name}.`, canUndo: true });
       void calculate(next);
@@ -631,21 +668,34 @@ export function App() {
       if (sequence !== fileLoadSequenceRef.current) return;
       setFileMessage({ kind: "error", text: error.message || "Could not load this configuration." });
     }
-  }, [calculate, commitConfig, energyInputEv]);
+  }, [calculate, commitConfig, rememberInputs, restoreWorkspace]);
 
-  const saveCurrentAsBaseline = useCallback(() => {
-    if (!result || !calculatedConfig || !calculation.isCurrent || loading || calculation.error) return;
-    setBaseline({ result, config: cloneConfig(calculatedConfig) });
-  }, [calculatedConfig, calculation.error, calculation.isCurrent, loading, result]);
+  function pinSnapshot(snapshot) {
+    if (snapshot) setBaseline({ result: snapshot.result, config: snapshot.canonicalConfig, metadata: snapshot.metadata });
+  }
 
-  const handleCompare = useCallback(() => {
-    setMobileView("workbench");
-    setWorkbenchView("comparison");
-    if (!baseline) saveCurrentAsBaseline();
-    window.requestAnimationFrame(() => {
-      comparisonRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    });
-  }, [baseline, saveCurrentAsBaseline]);
+  function applySetup(patch, snapshot = null) {
+    if (!snapshot && (!calculation.isCurrent || loading)) return;
+    rememberInputs();
+    setCanvasResetRevision(value => value + 1);
+    const next = snapshot ? cloneConfig(snapshot.config) : { ...calculatedConfig, ...patch };
+    if (snapshot) {
+      thicknessEditedRef.current = snapshot.metadata?.thicknessEdited === true;
+      // Compare swaps optical inputs within the same experiment. The current
+      // target and physical limits must still be checked on the old setup.
+      const saved = snapshot.metadata?.workspace;
+      restoreWorkspace({ element: saved?.element ?? "", edge: saved?.edge ?? "K", plan: workspaceInputs.current.plan });
+    } else if (Object.hasOwn(patch, "crystal_thickness_um")) {
+      thicknessEditedRef.current = true;
+    }
+    setEnergyInputEv(kevToEvInput(next.energy_kev));
+    setSelectedPresetId("");
+    commitConfig(next);
+    setFileMessage({ kind: "success", text: snapshot ? "Baseline restored with current planning limits." :
+      patch.energy_kev ? `Center moved to ${kevToEvInput(next.energy_kev)} eV. Reference unchanged.` : "Applied candidate inputs.", canUndo: true });
+    void calculate(next);
+    showWorkbench("optics");
+  }
 
   const toggleSection = useCallback((section) => {
     setSections((previous) => ({ ...previous, [section]: !previous[section] }));
@@ -667,6 +717,10 @@ export function App() {
     setWorkbenchView(view);
     window.requestAnimationFrame(() => document.getElementById("workbench-navigation")?.scrollIntoView({ block: "start", behavior: "smooth" }));
   };
+  const openPlan = () => {
+    if (dirty && !loading) void calculate(configRef.current);
+    showWorkbench("plan");
+  };
   const jumpToSection = (section) => {
     setSections({ crystal: false, geometry: false, detector: false, [section]: true });
     window.requestAnimationFrame(() => document.getElementById(`${section}-toggle`)?.focus());
@@ -675,7 +729,11 @@ export function App() {
   const sectionErrorCount = (section) => Object.keys(fieldErrors).filter((field) => (FIELD_SECTIONS[field] ?? "crystal") === section).length;
   const fieldErrorCount = Object.keys(fieldErrors).length;
   const hasStaleResult = Boolean(result && (dirty || fieldErrorCount || serverError));
-  const canSetBaseline = Boolean(result && calculatedConfig && calculation.isCurrent && !loading && !calculation.error);
+  const canSetBaseline = Boolean(result && calculatedConfig && !loading);
+  const planningDisabled = !calculation.isCurrent || loading || Boolean(calculation.error);
+  const activeEdge = selectedElement ? `${selectedElement} ${selectedEdge}` : "";
+  const edgeEnergy = edgeElements.find(item => item.symbol === selectedElement)?.edges_kev[selectedEdge];
+  const referenceEdge = activeEdge && Number(planning.reference_ev) === Number(kevToEvInput(edgeEnergy)) ? activeEdge : "";
   const canSubmit = !loading || !sameScientificConfig(config, calculation.pending?.config);
   const calculateLabel = loading && !canSubmit ? "Calculating…" : dirty ? "Update results" : result ? "Recalculate" : "Calculate";
   const resultSnapshotLabel = calculatedConfig
@@ -687,9 +745,15 @@ export function App() {
     "detector_image_inverted",
     "virtual_focus",
   ]);
+  const nearFocus = analysis.plan?.near_focus && result?.geometric_focus_m > 0;
+  if (nearFocus) contextualWarningCodes.add("resolution_enrichment_failed");
   const bannerWarnings = warnings.filter(
     (warning) => !contextualWarningCodes.has(warning.code),
   );
+  if (nearFocus) bannerWarnings.unshift({
+    code: "near_focus",
+    message: `Beam spans less than one pixel. Move q away from the ${formatValue(result.geometric_focus_m)} m focus to resolve the energy range.`,
+  });
   const assumptions = Array.isArray(result?.assumptions) ? result.assumptions : [];
   const hasDetectorSampling = hasMetric(result?.detector_sampling_ev_per_pixel);
   const hasSourceResolution = hasMetric(result?.source_size_resolution_ev_fwhm);
@@ -719,7 +783,7 @@ export function App() {
         </a>
 
         <div className="header-controls">
-          <div className="geometry-switch mode-switch" role="group" aria-label="Diffraction geometry">
+          <div className="geometry-switch mode-switch" title="Switch geometry while keeping your radius, branch and energy. Automatic thickness follows the geometry." role="group" aria-label="Diffraction geometry">
             <button
               type="button"
               className={config.geometry === "bragg" ? "is-active active" : ""}
@@ -740,7 +804,7 @@ export function App() {
 
           <div className="header-preset header-control-group">
             <label className="header-control-label" htmlFor="preset-select">
-              Starting setup
+              Load full example
             </label>
             <div className="header-preset__select-wrap">
               <select
@@ -754,7 +818,7 @@ export function App() {
                 <option value="">{presetsLoading ? "Loading presets…" : "Custom setup"}</option>
                 {presets.map((preset) => (
                   <option key={preset.id} value={preset.id}>
-                    {preset.name}
+                    {preset.name} · {kevToEvInput(preset.config.energy_kev)} eV
                   </option>
                 ))}
               </select>
@@ -847,7 +911,7 @@ export function App() {
       </header>
 
       <nav className="mobile-section-nav" aria-label="Workspace sections">
-        <button type="button" aria-pressed={mobileView === "workbench"} onClick={() => showWorkbench(workbenchView)}>Optics &amp; results</button>
+        <button type="button" aria-pressed={mobileView === "workbench"} onClick={() => showWorkbench(workbenchView)}>Workbench</button>
         <button type="button" aria-pressed={mobileView === "parameters"} onClick={() => setMobileView("parameters")}>Parameters {dirty ? <span className="unsaved-dot" aria-label="Changes not calculated" /> : null}</button>
       </nav>
 
@@ -899,7 +963,7 @@ export function App() {
         <div className="workspace" ref={workspaceRef} data-mobile-view={mobileView}>
           <div className="workspace__main">
           <nav id="workbench-navigation" className="workbench-navigation" aria-label="Analysis views">
-            {[['optics', 'Optics & results'], ['response', 'Crystal response'], ['comparison', 'Compare setups']].map(([view, label]) => (
+            {[['optics', 'Optics & results'], ['plan', 'Plan'], ['sweep', 'Sweep'], ['response', 'Crystal response'], ['comparison', 'Compare setups']].map(([view, label]) => (
               <button key={view} type="button" aria-pressed={workbenchView === view} onClick={() => setWorkbenchView(view)}>{label}{view === 'comparison' && baseline ? <span className="baseline-dot" aria-label="Baseline saved" /> : null}</button>
             ))}
           </nav>
@@ -913,7 +977,8 @@ export function App() {
           <section id="optics-workbench-panel" className="canvas-panel" aria-labelledby="optics-workspace-heading">
             <div className="canvas-panel__topbar">
               <div>
-                <h2 id="optics-workspace-heading">Optics workbench</h2>
+                <h2 id="optics-workspace-heading">{result ? `${displayedConfig.geometry === "laue" ? "Laue" : "Bragg"} · ${resultSnapshotLabel}` : "Optics workbench"}</h2>
+                {result && <span className="optics-setup-caption">{displayedConfig.condition === "upper" ? "Upper" : "Lower"} · R = {displayedConfig.bending_radius_m} m · {displayedConfig.crystal_thickness_um} µm</span>}
               </div>
               <div
                 className={`calculation-status calculation-status--${calculationStatus.kind}`}
@@ -1004,14 +1069,17 @@ export function App() {
             <div>
               <h2 id="results-heading">Calculated results</h2>
             </div>
-            {resultSnapshotLabel ? <span>{hasStaleResult ? "Showing previous result" : `Calculated: ${resultSnapshotLabel}`}</span> : null}
+            {hasStaleResult && <span>Showing previous result · {resultSnapshotLabel}</span>}
+            {canSetBaseline && <button type="button" className="text-button" onClick={() => pinSnapshot(calculation.accepted)}>
+              <IconGitCompare size={15} aria-hidden="true" />{baseline ? "Replace baseline" : "Pin calculated result"}
+            </button>}
           </div>
           <div className="results-strip__metrics">
             <ResultMetric
               label="Energy span"
               value={formatValue(result?.bent_energy_span_ev)}
               unit="eV"
-              note="Bent-crystal span · magnitude"
+              note="First-order bent crystal"
               delta={formatMetricDelta(
                 result?.bent_energy_span_ev,
                 baseline?.result?.bent_energy_span_ev,
@@ -1023,7 +1091,7 @@ export function App() {
               label="Beam width"
               value={formatValue(result?.detector_beam_width_mm)}
               unit="mm"
-              note="At detector · magnitude"
+              note="At detector"
               delta={formatMetricDelta(
                 result?.detector_beam_width_mm,
                 baseline?.result?.detector_beam_width_mm,
@@ -1035,7 +1103,7 @@ export function App() {
               label="Detector sampling"
               value={formatValue(result?.detector_sampling_ev_per_pixel)}
               unit="eV/px"
-              note="Energy interval per pixel"
+              note={nearFocus ? "Geometric ratio only · below one pixel" : "Energy interval per pixel"}
               delta={formatMetricDelta(
                 result?.detector_sampling_ev_per_pixel,
                 baseline?.result?.detector_sampling_ev_per_pixel,
@@ -1051,12 +1119,13 @@ export function App() {
                 ? "Waiting for calculation"
                 : hasTotalResolution
                 ? `${resolutionMethodLabel(result?.total_resolution_method)} · source + crystal + pixel interval`
-                : unavailableReason(result, "total_resolution_ev_fwhm")}
+                : nearFocus ? "Near focus · check q and pixel pitch" : unavailableReason(result, "total_resolution_ev_fwhm")}
               delta={totalDelta}
               accent="muted"
               unavailable={Boolean(result && !hasTotalResolution)}
             />
           </div>
+          {result && <PlanSummary analysis={analysis} result={result} onOpen={() => showWorkbench("plan")} />}
           <div className="results-strip__angles">
             <ResultMetric
               label="Bragg angle"
@@ -1088,24 +1157,30 @@ export function App() {
         </section>
 
           </div>
+          {workbenchView === "plan" && (result && calculatedConfig ?
+            <ExperimentPlan analysis={analysis} config={calculatedConfig} result={result} inputs={planning}
+              setInputs={update => { setReplacementUndo(null); setPlanning(update); }}
+              edge={referenceEdge} onApply={applySetup} disabled={planningDisabled}
+              onCrystal={() => { setMobileView("parameters"); jumpToSection("crystal"); }} />
+            : <div className="plan-card">Calculate a valid setup to check the experiment.</div>)}
+          {result && calculatedConfig ? (
+            <div className="workbench-view" hidden={workbenchView !== "sweep"}>
+              <ParameterSweep key={JSON.stringify([calculatedConfig, planning])} config={calculatedConfig}
+                result={result} options={analysis.plan ? analysis.options : null} onApply={applySetup}
+                onPlan={() => showWorkbench("plan")} disabled={planningDisabled} visible={workbenchView === "sweep"} />
+            </div>
+          ) : workbenchView === "sweep" && <div className="plan-card">Calculate a valid setup to start a sweep.</div>}
           <div className="workbench-view" hidden={workbenchView !== "comparison"}>
             <div className="comparison-intro">
               <IconGitCompare aria-hidden="true" size={22} />
-              <div><h2>Compare two setups</h2><p>{baseline ? "Edit parameters and update results to compare with your saved baseline." : "Save a calculated setup as your baseline, then adjust parameters to see what changes."}</p></div>
-              {!baseline ? <button type="button" className="button button--primary" onClick={handleCompare} disabled={!canSetBaseline}>Set current result as baseline</button> : null}
-              {!baseline && !canSetBaseline ? <p className="comparison-intro__hint">Calculate the current inputs first to enable a baseline.</p> : null}
+              <div><h2>Compare setups</h2><p>{baseline ? "Your pinned result stays fixed as you edit." : "Pin a calculated result to compare it with your next setup."}</p></div>
+              {!baseline && <button type="button" className="button button--primary" onClick={() => pinSnapshot(calculation.accepted)} disabled={!canSetBaseline}>
+                {dirty ? "Pin last calculated result" : "Set current result as baseline"}</button>}
+              {calculation.previous && <button type="button" className="button button--outline" onClick={() => pinSnapshot(calculation.previous)} disabled={loading}>Compare to previous</button>}
+              {baseline && <button type="button" className="button button--outline" onClick={() => applySetup({}, baseline)} disabled={loading}>Restore baseline</button>}
             </div>
-        <div className="comparison-region" ref={comparisonRef}>
-          <ComparisonPanel
-            baseline={baseline}
-            current={result}
-            currentConfig={calculatedConfig}
-            canReplace={canSetBaseline}
-            onReplace={saveCurrentAsBaseline}
-            onClear={() => setBaseline(null)}
-          />
-        </div>
-
+            <ComparisonPanel baseline={baseline} current={result} currentConfig={calculatedConfig}
+              canReplace={canSetBaseline && !dirty} onReplace={() => pinSnapshot(calculation.accepted)} onClear={() => setBaseline(null)} />
           </div>
           <div className="workbench-view" hidden={workbenchView !== "response"}>
         <ReflectivityPlot result={result} config={calculatedConfig || displayedConfig} />
@@ -1453,7 +1528,10 @@ export function App() {
                       </select>
                     </label>
                   </div>
-                  <p id="edge-picker-hint">Choose an edge to fill the energy above.</p>
+                  <div className="edge-quick">
+                    <span id="edge-picker-hint">{activeEdge ? `${activeEdge} · ${kevToEvInput(edgeElements.find(item => item.symbol === selectedElement)?.edges_kev[selectedEdge])} eV` : "Select an edge or enter energy."}</span>
+                    <button type="button" className="text-button" onClick={openPlan}>{dirty ? "Update & plan" : "Plan window"} →</button>
+                  </div>
                   {edgeCatalogError ? <p id="edge-picker-error" className="edge-picker__error" role="status">Enter energy manually or <button type="button" className="text-button" onClick={() => setCatalogAttempt((attempt) => attempt + 1)}>retry edge list</button>.</p> : null}
                 </div>
                 <FieldControl
@@ -1483,7 +1561,7 @@ export function App() {
                 id="geometry"
                 title="Geometry"
                 icon={IconAdjustmentsHorizontal}
-                summary={`p ${config.source_distance_m || "—"} m · R ${config.bending_radius_m || "—"} m`}
+                summary={`p ${config.source_distance_m || "—"} m · R ${config.bending_radius_m || "—"} m · ${config.condition}`}
                 errorCount={sectionErrorCount("geometry")}
                 expanded={sections.geometry}
                 onToggle={() => toggleSection("geometry")}
@@ -1588,6 +1666,7 @@ export function App() {
                     </div>
                   </div>
                 ) : null}
+                <button type="button" className="text-button" onClick={openPlan}>{dirty ? "Update & find q" : "Find q & check active width"} →</button>
               </InspectorSection>
 
               <div className="inspector__submit">
@@ -1604,8 +1683,8 @@ export function App() {
                   )}
                   {calculateLabel}
                 </button>
-                <p>{draftSaved ? "Inputs saved in this browser" : "Browser storage unavailable — use Save to keep inputs"}</p>
-                <button className="text-button mobile-results-button" type="button" onClick={() => showWorkbench()}>View optics &amp; results</button>
+                {!draftSaved && <p>Browser storage unavailable — use Save to keep inputs</p>}
+                <button className="text-button mobile-results-button" type="button" onClick={() => showWorkbench(workbenchView)}>View workbench</button>
               </div>
             </form>
           </aside>

@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { IconLoader2 } from "@tabler/icons-react";
+import "./OpticsCanvas.css";
 
 import {
   CRYSTAL_LINE_WIDTH,
@@ -10,9 +11,9 @@ import {
   buildOpticsGeometry,
   distanceChangeFromRelayout,
   distanceRelayoutAction,
-  finite,
   focusPresentation,
   isDistanceDraggable,
+  placeGuideInputs,
   positiveDistance,
 } from "../lib/opticsGeometry.js";
 
@@ -72,6 +73,8 @@ function DistanceLabelInput({ target, value, position, onCommit, disabledReason 
   const isProjection = target === "parallel" || target === "perpendicular";
   const formattedValue = formatEditableDistance(value, isProjection);
   const [draft, setDraft] = useState(() => formattedValue);
+  const [editing, setEditing] = useState(false);
+  const shortValue = formattedValue ? String(Number(Number(value).toPrecision(5))) : "";
   const [error, setError] = useState("");
   const focusedRef = useRef(false);
   const cancelBlurRef = useRef(false);
@@ -113,7 +116,7 @@ function DistanceLabelInput({ target, value, position, onCommit, disabledReason 
   return (
     <div
       className={`optics-inline-distance optics-inline-distance--${target}${isProjection ? " optics-inline-distance--projection" : ""}${position ? "" : " optics-inline-distance--summary"}`}
-      style={position ? { left: `clamp(76px, ${position.x}px, calc(100% - 76px))`, top: `${position.y}px` } : undefined}
+      style={position ? { left: `${position.x}px`, top: `${position.y}px` } : undefined}
       title={hint}
     >
       <label>
@@ -121,15 +124,20 @@ function DistanceLabelInput({ target, value, position, onCommit, disabledReason 
         <input
           type="text"
           inputMode="decimal"
-          value={draft}
+          value={editing ? draft : shortValue}
           aria-label={`${label} in meters`}
           aria-invalid={Boolean(error)}
           disabled={Boolean(disabledReason)}
           aria-describedby={[hintId, error ? `${target}-distance-input-error` : null].filter(Boolean).join(" ")}
           onFocus={(event) => {
             focusedRef.current = true;
+            setEditing(true);
             setError("");
-            event.currentTarget.select();
+            const input = event.currentTarget;
+            // Select after React expands the rounded label to full precision.
+            requestAnimationFrame(() => {
+              if (document.activeElement === input) input.select();
+            });
           }}
           onChange={(event) => {
             changedRef.current = true;
@@ -151,6 +159,7 @@ function DistanceLabelInput({ target, value, position, onCommit, disabledReason 
           }}
           onBlur={() => {
             focusedRef.current = false;
+            setEditing(false);
             if (cancelBlurRef.current) {
               cancelBlurRef.current = false;
               return;
@@ -201,34 +210,20 @@ function distanceGuide(start, end, normal, offset, color, role) {
   };
 }
 
-function buildCrystalCurve(geometry, config) {
-  const radiusSign = Math.sign(finite(config.bending_radius_m, 1)) || 1;
-  const sag = radiusSign * geometry.crystalHalf * (geometry.isLaue ? 0.035 : 0.09);
-  return Array.from({ length: 25 }, (_, index) => {
-    const t = -1 + (index / 24) * 2;
-    const along = geometry.crystalHalf * t;
-    const bend = sag * (1 - t * t);
-    return {
-      x: geometry.crystalTangent.x * along + geometry.crystalNormal.x * bend,
-      y: geometry.crystalTangent.y * along + geometry.crystalNormal.y * bend,
-    };
-  });
-}
-
 export function makeOpticsFigure(geometry, config, result, scaleMode, shapeRevision, showGuides, compactPlot) {
-  const crystalCurve = buildCrystalCurve(geometry, config);
+  const { crystalCurve } = geometry;
   const sourceHalf = lineHalfLength(geometry.sourceLine);
-  const detectorHalf = lineHalfLength(geometry.detectorLine);
   const focusVisible = focusPresentation(geometry, result).render;
   const projectionVisible = showGuides && isAvailableNumber(result?.bragg_angle_deg);
   const angleMidpoint = geometry.angleArc[Math.floor(geometry.angleArc.length / 2)];
-  const detectorLabel = {
-    x: geometry.detector.x + geometry.detectorNormal.x * detectorHalf * 1.45,
-    y: geometry.detector.y + geometry.detectorNormal.y * detectorHalf * 1.45,
-  };
+  const detectorLeft = geometry.detector.x <= 0;
+  const detectorBelow = geometry.detector.y <= 0;
+  const focusLeft = geometry.focus.x <= 0;
+  const virtualFocusVisible = focusVisible && geometry.signedFocusM < 0;
+  const sourceGuideSide = (detectorBelow ? 1 : -1) * (virtualFocusVisible ? -1 : 1);
   const crystalLabel = {
-    x: geometry.crystalNormal.x * geometry.crystalHalf * 1.85,
-    y: geometry.crystalNormal.y * geometry.crystalHalf * 1.85,
+    x: 0,
+    y: -sourceGuideSide * geometry.crystalHalf * 1.4,
   };
   const guideOffset = (distance) => scaleMode === SCALE_PHYSICAL
     ? Math.max(distance * 0.16, 0.025)
@@ -236,7 +231,7 @@ export function makeOpticsFigure(geometry, config, result, scaleMode, shapeRevis
   const sourceGuide = distanceGuide(
     geometry.crystal,
     geometry.source,
-    { x: 0, y: 1 },
+    { x: 0, y: sourceGuideSide },
     guideOffset(geometry.pDisplay),
     COLORS.incident,
     "source-distance-guide",
@@ -252,7 +247,6 @@ export function makeOpticsFigure(geometry, config, result, scaleMode, shapeRevis
     COLORS.diffracted,
     "detector-distance-guide",
   );
-  const virtualFocusVisible = focusVisible && geometry.signedFocusM < 0;
 
   const data = [
     {
@@ -456,19 +450,22 @@ export function makeOpticsFigure(geometry, config, result, scaleMode, shapeRevis
     showarrow: false,
     bgcolor: "rgba(255, 253, 250, 0.86)",
     borderpad: 3,
-    font: { family: "Figtree, sans-serif", size: 10, color: COLORS.ink },
+    font: { family: "Figtree, sans-serif", size: compactPlot ? 11 : 12, color: COLORS.ink },
   };
   const annotations = [
     {
       ...commonAnnotation,
       x: geometry.source.x,
-      y: geometry.source.y + sourceHalf * 1.55,
+      y: geometry.source.y - sourceGuideSide * sourceHalf,
+      yshift: -sourceGuideSide * 16,
       text: "<b>Source</b>",
     },
     {
       ...commonAnnotation,
-      x: detectorLabel.x,
-      y: detectorLabel.y,
+      x: geometry.detector.x,
+      y: geometry.detector.y,
+      xshift: (detectorLeft ? -1 : 1) * (compactPlot ? 25 : 47),
+      yshift: detectorBelow ? -12 : 12,
       text: "<b>Detector</b>",
     },
     ...(showGuides
@@ -476,7 +473,7 @@ export function makeOpticsFigure(geometry, config, result, scaleMode, shapeRevis
           {
             ...commonAnnotation,
             ...sourceGuide.midpoint,
-            yshift: compactPlot && scaleMode === SCALE_PHYSICAL ? 24 : 0,
+            yshift: sourceGuideSide * (compactPlot ? 13 : 5),
             text: `<b><i>p</i> = ${formatNumber(geometry.sourceDistanceM, 3)} m</b>`,
             font: { ...commonAnnotation.font, size: 12, color: COLORS.incident },
             bordercolor: COLORS.incident,
@@ -486,6 +483,8 @@ export function makeOpticsFigure(geometry, config, result, scaleMode, shapeRevis
           {
             ...commonAnnotation,
             ...detectorGuide.midpoint,
+            xshift: (detectorLeft ? 1 : -1) * (geometry.thetaActualDeg >= 18 ? 42 : 12),
+            yshift: detectorBelow ? -7 : 7,
             text: `<b><i>q</i> = ${formatNumber(geometry.detectorDistanceM, 3)} m</b>`,
             font: { ...commonAnnotation.font, size: 12, color: COLORS.diffracted },
             bordercolor: COLORS.diffracted,
@@ -519,12 +518,15 @@ export function makeOpticsFigure(geometry, config, result, scaleMode, shapeRevis
       ...commonAnnotation,
       x: crystalLabel.x,
       y: crystalLabel.y,
-      text: `<b>${config.material || "Si"}(${config.h ?? 1}${config.k ?? 1}${config.l ?? 1})</b><br>${geometry.isLaue ? "thin Laue" : "Bragg"} crystal`,
+      yshift: -sourceGuideSide * 12,
+      xshift: virtualFocusVisible ? -22 : 22,
+      text: `<b>${config.material || "Si"}(${config.h ?? 1}${config.k ?? 1}${config.l ?? 1})</b>`,
     },
     {
       ...commonAnnotation,
-      x: angleMidpoint.x * 1.35,
-      y: angleMidpoint.y * 1.35,
+      x: angleMidpoint.x * 1.75,
+      y: angleMidpoint.y * 1.75,
+      xshift: -12,
       text: `2θ ${formatNumber(geometry.thetaActualDeg * 2, 2)}°`,
       font: { ...commonAnnotation.font, color: COLORS.amber },
     },
@@ -534,13 +536,14 @@ export function makeOpticsFigure(geometry, config, result, scaleMode, shapeRevis
             ...commonAnnotation,
             x: geometry.focus.x,
             y: geometry.focus.y,
-            xshift: compactPlot ? -12 : 12,
-            yshift: compactPlot ? 18 : -15,
-            xanchor: compactPlot ? "right" : "left",
+            xshift: compactPlot ? 0 : focusLeft ? -12 : 12,
+            yshift: !virtualFocusVisible ? (geometry.focus.y > 0 ? -24 : 24)
+              : compactPlot || scaleMode === SCALE_PHYSICAL ? (geometry.focus.y > 0 ? 22 : -22) : 0,
+            xanchor: compactPlot ? "center" : focusLeft ? "right" : "left",
             text: compactPlot
               ? `${geometry.signedFocusM < 0 ? "Virtual" : "Real"} focus`
               : `${geometry.signedFocusM < 0 ? "Virtual" : "Real"} focus<br><i>f</i><sub>g</sub> = ${formatNumber(result?.geometric_focus_m, 3)} m`,
-            font: { ...commonAnnotation.font, size: compactPlot ? 9 : 10, color: COLORS.diffracted },
+            font: { ...commonAnnotation.font, size: compactPlot ? 11 : 12, color: COLORS.diffracted },
           },
         ]
       : []),
@@ -565,20 +568,18 @@ export function makeOpticsFigure(geometry, config, result, scaleMode, shapeRevis
     paper_bgcolor: COLORS.background,
     plot_bgcolor: COLORS.background,
     font: { family: "Figtree, sans-serif", color: COLORS.ink },
-    margin: physical ? { l: 54, r: 24, t: 44, b: 60 } : { l: 20, r: 20, t: 40, b: 28 },
+    margin: physical
+      ? { l: 50, r: 20, t: compactPlot ? 98 : 55, b: compactPlot ? 106 : 70 }
+      : { l: compactPlot ? 28 : 62, r: 24, t: compactPlot ? 98 : 57, b: compactPlot ? 78 : 35 },
     hovermode: "closest",
     dragmode: "pan",
-    showlegend: true,
+    showlegend: !compactPlot,
     legend: {
       orientation: "h",
-      x: 0.5,
-      xanchor: "center",
-      y: 1.01,
-      yanchor: "top",
-      bgcolor: "rgba(255, 253, 250, 0.82)",
-      bordercolor: COLORS.faint,
-      borderwidth: 1,
-      font: { size: 9, color: COLORS.muted },
+      xref: "container", x: 0.5, xanchor: "center",
+      yref: "container", y: 0.96, yanchor: "top",
+      bgcolor: "rgba(255, 253, 250, 0.9)",
+      font: { size: 11, color: COLORS.muted },
     },
     xaxis: {
       ...axisCommon,
@@ -667,16 +668,22 @@ export function OpticsCanvas({
       return {
         x: rect.left + rect.width / 2 - shellRect.left,
         y: rect.top + rect.height / 2 - shellRect.top,
+        width: rect.width,
+        height: rect.height,
       };
     };
     const annotations = Array.from(stage.querySelectorAll('.optics-plot-figure g.annotation'));
     const parallel = annotations.find((node) => node.textContent.trim().startsWith("|q∥|"));
     const perpendicular = annotations.find((node) => node.textContent.trim().startsWith("|q⊥|"));
-    const next = {
-      source: center(source), detector: center(detector),
-      parallel: parallel ? center(parallel) : null,
-      perpendicular: perpendicular ? center(perpendicular) : null,
-    };
+    const anchors = { source, detector, parallel, perpendicular };
+    const obstacles = [
+      ...annotations.filter((node) => !Object.values(anchors).includes(node)),
+      ...stage.querySelectorAll(".shapelayer path, .scatterlayer .point"),
+    ].map(center);
+    const next = placeGuideInputs(
+      Object.fromEntries(Object.entries(anchors).map(([key, node]) => [key, node ? center(node) : null])),
+      obstacles, shellRect.width, shellRect.height, shellRect.width < 600,
+    );
     setLabelPositions((previous) =>
       previous && ["source", "detector", "parallel", "perpendicular"].every((target) =>
         previous[target] === next[target] || (previous[target] && next[target] &&
@@ -982,13 +989,13 @@ export function OpticsCanvas({
             checked={showGuides}
             onChange={(event) => setShowGuides(event.target.checked)}
           />
-          Show guides and distances
+          Guides
         </label>
 
         <p className="optics-scale-note" role="note">
           {scaleMode === SCALE_PHYSICAL
-            ? "Physical distances in m. Device shapes and beam envelope are illustrative."
-            : "Schematic distances; true scattering angle. Device shapes and beam envelope are illustrative."}
+            ? "Distances in m · illustrative devices and beam envelope."
+            : "Compressed distances · true angle · illustrative devices and beam envelope."}
           {!projectionAngleCurrent ? " Update results to edit q projections." : ""}
           {hasLocalDistanceDraft && result
             ? " The shown p and q are a draft; angle and focus still come from the previous calculation."
@@ -1003,9 +1010,6 @@ export function OpticsCanvas({
 
         {showGuides && compactPlot && result ? (
           <div className="optics-guide-summary">
-            {isAvailableNumber(result.geometric_focus_m) ? (
-              <span>{focusKind === "virtual" ? "Virtual" : "Real"} focus <i>f</i><sub>g</sub> {formatNumber(result.geometric_focus_m, 3)} m</span>
-            ) : null}
             {isAvailableNumber(result.bragg_angle_deg) ? (
               <>
                 <DistanceLabelInput target={DETECTOR_DISTANCE_MODES.PARALLEL}

@@ -112,14 +112,20 @@ export function buildOpticsGeometry(config = {}, result = null, scaleMode = SCAL
   const sourceHalf = Math.max(symbolSpan * 0.075, scaleMode === SCALE_PHYSICAL ? 0.025 : 0.24);
   const detectorHalf = Math.max(symbolSpan * 0.12, scaleMode === SCALE_PHYSICAL ? 0.04 : 0.34);
   const crystalHalf = Math.max(symbolSpan * 0.095, scaleMode === SCALE_PHYSICAL ? 0.03 : 0.28);
-  const rayHalf = crystalHalf * 0.42;
-
   const sourceLine = lineAround(source, { x: 0, y: 1 }, sourceHalf);
   const detectorLine = lineAround(detector, detectorNormal, detectorHalf);
-  const crystalA = point(crystal, crystalTangent, -crystalHalf);
-  const crystalB = point(crystal, crystalTangent, crystalHalf);
-  const rayStartA = point(crystal, crystalTangent, -rayHalf);
-  const rayStartB = point(crystal, crystalTangent, rayHalf);
+  // The diagram exaggerates the sag, but uses the same signed curvature as
+  // the ray trace (+1/R for Bragg, -1/R for Laue). The central ray hits t=0.
+  const radiusSign = Math.sign(finite(config.bending_radius_m, 1)) || 1;
+  const sag = radiusSign * crystalHalf * (isLaue ? -0.035 : 0.09);
+  const crystalCurve = Array.from({ length: 25 }, (_, index) => {
+    const t = (index - 12) / 12;
+    return point(point(crystal, crystalTangent, crystalHalf * t), crystalNormal, sag * t * t);
+  });
+  const crystalA = crystalCurve[0];
+  const crystalB = crystalCurve.at(-1);
+  const rayStartA = crystalCurve[7];
+  const rayStartB = crystalCurve[17];
 
   // The API focus is signed: negative is a virtual focus behind the crystal.
   const signedFocusM = finite(result?.geometric_focus_m, detectorDistanceM * 0.7);
@@ -147,15 +153,17 @@ export function buildOpticsGeometry(config = {}, result = null, scaleMode = SCAL
     { x: detectorLine.x1, y: detectorLine.y1 },
     detectorRayA,
     detectorRayB,
-    crystalA,
-    crystalB,
+    ...crystalCurve,
     ...(isLaue ? [directEndpoint] : []),
   ];
   if (focusDisplay <= sceneSpan * 1.8) rangePoints.push(focus);
   const xValues = rangePoints.map((item) => item.x);
   const yValues = rangePoints.map((item) => item.y);
-  const xPadding = sceneSpan * 0.18;
-  const yExtent = Math.max(...yValues.map(Math.abs), sceneSpan * 0.3);
+  const xPadding = sceneSpan * 0.17;
+  // Leave space on both sides of the incident axis for distance guides,
+  // but only reserve detector-height space on the actual diffracted side.
+  const guideClearance = sceneSpan * 0.24;
+  const yPadding = sceneSpan * 0.055;
 
   return {
     scaleMode,
@@ -183,6 +191,7 @@ export function buildOpticsGeometry(config = {}, result = null, scaleMode = SCAL
     detectorLine,
     crystalA,
     crystalB,
+    crystalCurve,
     crystalHalf,
     rayStartA,
     rayStartB,
@@ -196,7 +205,10 @@ export function buildOpticsGeometry(config = {}, result = null, scaleMode = SCAL
     angleArc,
     sceneSpan,
     xRange: [Math.min(...xValues) - xPadding, Math.max(...xValues) + xPadding],
-    yRange: [-yExtent * 1.28, yExtent * 1.28],
+    yRange: [
+      Math.min(-guideClearance, ...yValues) - yPadding,
+      Math.max(guideClearance, ...yValues) + yPadding,
+    ],
   };
 }
 
@@ -214,6 +226,41 @@ export function focusPresentation(geometry, result) {
     geometry.focus.y >= geometry.yRange[0] &&
     geometry.focus.y <= geometry.yRange[1];
   return { render: true, outsideInitialView: !insideInitialView };
+}
+
+// Try the measured Plotly position first. Move a field only if it would cover
+// a device, a focus label or another field. Coordinates are shell-relative px.
+export function placeGuideInputs(anchors, obstacles, width, height, compact) {
+  const occupied = obstacles.slice();
+  const result = {};
+  const offsets = [0, -34, 34, -68, 68, -102, 102];
+  for (const [name, anchor] of Object.entries(anchors)) {
+    if (!anchor) {
+      result[name] = null;
+      continue;
+    }
+    const halfWidth = name === "source" || name === "detector" ? 52 : 59;
+    let best;
+    let minCost = Infinity;
+    for (const dy of offsets) {
+      for (const dx of offsets) {
+        const x = clamp(anchor.x + dx, halfWidth + 12, width - halfWidth - 12);
+        const y = clamp(anchor.y + dy, compact ? 100 : 66, height - (compact ? 86 : 43));
+        const overlaps = occupied.filter((item) =>
+          Math.abs(x - item.x) < halfWidth + item.width / 2 + 4 &&
+          Math.abs(y - item.y) < 17 + item.height / 2,
+        ).length;
+        const cost = overlaps * 1e4 + Math.hypot(x - anchor.x, y - anchor.y);
+        if (cost < minCost) {
+          minCost = cost;
+          best = { x, y };
+        }
+      }
+    }
+    result[name] = best;
+    occupied.push({ ...best, width: 2 * halfWidth, height: 29 });
+  }
+  return result;
 }
 
 function hasShapeUpdate(update, index) {

@@ -17,6 +17,7 @@ from flask import Flask, abort, jsonify, request, send_from_directory
 from werkzeug.exceptions import BadRequest
 
 from dxascalc import DXASConfig, InvalidConfigurationError, calculate
+from dxascalc.planning import plan
 from dxascalc.reflectivity import enrich_with_intrinsic_resolution
 
 
@@ -258,8 +259,10 @@ def create_app(
     def absorption_edges():
         return jsonify({"elements": _absorption_edge_payloads()})
 
-    @app.post("/api/calculate")
-    def calculate_endpoint():
+    @app.post("/api/calculate", defaults={"mode": "calculate"})
+    @app.post("/api/plan", defaults={"mode": "plan"})
+    @app.post("/api/evaluate", defaults={"mode": "evaluate"})
+    def calculate_endpoint(mode):
         if not request.is_json:
             return _invalid_json_response(
                 "Request body must be JSON with Content-Type application/json."
@@ -291,6 +294,17 @@ def create_app(
                 ),
                 422,
             )
+
+        # Keep the original flat /calculate contract. Optional experiment
+        # limits never become scientific inputs or enter the response cache.
+        options = {}
+        if mode != "calculate":
+            options = payload.get("options", {})
+            if (set(payload) - {"config", "options"}
+                    or not isinstance(options, dict)
+                    or not isinstance(payload.get("config"), dict)):
+                return _invalid_json_response("Provide a config object and optional options object.")
+            payload = payload["config"]
 
         try:
             config = DXASConfig.from_mapping(payload)
@@ -328,6 +342,7 @@ def create_app(
 
         try:
             result = calculate(config)
+            analysis = plan(config, result, options) if mode != "calculate" else None
         except InvalidConfigurationError as exc:
             return (
                 jsonify(
@@ -339,9 +354,18 @@ def create_app(
                 422,
             )
 
-        result = resolution_enricher(config, result)
-
-        result_payload = result.to_dict()
+        if mode == "plan":
+            # Lightweight interactive check. Editing a detector limit or a
+            # target must never start a diffraction calculation.
+            result_payload = analysis
+        else:
+            result_payload = resolution_enricher(config, result).to_dict()
+            if mode == "evaluate":
+                # One point per request so a sweep can stop between solves.
+                # Keep warnings and model provenance alongside scalar values.
+                result_payload.pop("reflectivity_curve", None)
+                analysis.pop("mapping", None)
+                result_payload["plan"] = analysis
         try:
             # Flask's default JSON encoder permits Infinity/NaN. Explicitly
             # use the strict JSON contract accepted by browser JSON parsers.

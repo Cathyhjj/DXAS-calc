@@ -138,7 +138,9 @@ export function createCalculationSession(initialDraft, request, notify = () => {
         metadata: requestMetadata,
         result: response.payload.result,
       };
-      update({ ...state, pending: null, accepted, error: null });
+      const previous = state.accepted && !sameScientificConfig(state.accepted.canonicalConfig, accepted.canonicalConfig)
+        ? state.accepted : state.previous;
+      update({ ...state, pending: null, accepted, previous, error: null });
       return { kind: "accepted", id, isCurrent: read().isCurrent };
     } catch (failure) {
       if (id !== sequence || failure?.name === "AbortError") {

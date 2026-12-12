@@ -22,7 +22,8 @@ interface boundary. Other public inputs use the units below:
 | Source-size FWHM | µm | m |
 | Crystal thickness | µm | cm for XOP |
 
-Results include the unit in each field name. Width-like display values are
+The reflectivity curve has an energy-offset axis in eV. Reflectivity is
+dimensionless, so `reflectivity_integrated` is in eV. Width-like display values are
 non-negative magnitudes. A second `*_signed_*` field preserves the orientation
 or dispersion sign used by the legacy equations.
 
@@ -109,15 +110,15 @@ its `q / (R sin(theta))` term reversed. The ray trace in
 that reaches one pixel; it agrees with this expression to 1e-4 over every
 traced branch, radius sign and asymmetry.
 
-The total remains a model estimate, not a measured line-spread function. The
-Laue result warns that a separate detector-space Borrmann-fan broadening term
-is not included.
+The estimated total excludes fabrication errors and a measured detector PSF.
+Laue also excludes a separate detector-space Borrmann-fan term. An experimental
+line-spread function can therefore differ from this model.
 
-If an enrichment term overflows or cannot be computed, the API preserves valid
-geometry and crystal metrics, returns `null` for unavailable resolution terms,
-and includes a specific warning. It does not substitute zero or infer a total
-from the remaining terms. Responses are encoded as strict JSON without
-non-finite numeric literals.
+The source term depends only on the geometry and source size. The API computes
+it before waiting for a crystal solver, so it survives solver failure and
+worker saturation. If source broadening or convolution fails, valid crystal
+metrics remain available. Unavailable terms and any total that depends on them
+are `null`, with a specific warning. Responses use strict JSON.
 
 ## Legacy compatibility and resolved assumptions
 
@@ -158,8 +159,10 @@ no other part of the model assumes; it widened every Laue result by
 `theta = 45 degrees`. An independent ray trace of the bent crystal
 (`tests/test_ray_trace_oracle.py`) reproduces the corrected width on the plane
 normal to the outgoing ray and the legacy width only on the plane normal to the
-incident ray. Symmetric and asymmetric Laue widths, detector sampling and the
-convolved total resolution all change by that factor.
+incident ray. Removing this projection multiplies the Laue width magnitude
+by `|cos(2*theta)|` wherever the legacy formula was finite. The sampling
+interval scales inversely with width. The total FWHM must be recomputed by
+convolution because the crystal and source terms have different dependences.
 
 The Laue bent-span equation keeps the legacy plus sign,
 
@@ -236,35 +239,72 @@ application's radius sign mirrors the energy-offset axis. If `diff_pat` cannot
 run, crystalpy provides an explicitly labeled flat-perfect-crystal fallback;
 that fallback does not claim bending-strain broadening.
 
-The reported intrinsic width uses linearly interpolated half-height crossings
-around the connected lobe containing the global maximum. This avoids including
-disconnected Pendellösung side lobes in the main-peak FWHM. The sigma and pi
-curves, selected-polarization curve, peak, and energy-integrated reflectivity
-are returned with the result so the modeled response is inspectable.
+### Angular scan and numerical limits
 
-Production scans use 10001 angular samples, giving 0.1 microradian spacing for
-the default Bragg range. Fine-grid regression references must agree within 1%;
-this prevents narrow gaps between multilamellar fringe components—especially
-for Si(220)—from being phase-missed and inflating the connected-main-lobe FWHM.
-All scalar metrics and response convolutions use these full-resolution arrays.
+XOP starts with 10,001 points over ±max(400, 200 + 3 t/|R|) µrad, capped at
+±20,000 µrad, with thickness t in µm and radius R in m. The default Bragg
+step is 0.1 µrad. The initial estimate omits penetration broadening and
+asymmetric refraction shifts. A profile can have two well-defined half-height
+crossings while much of its integrated intensity lies outside the window.
 
-The angular scan starts at ±max(400, 200 + 3 t/R) µrad. That estimate omits
-penetration broadening (about t·cot θ/R when the absorption length exceeds the
-thickness, as for thick Bragg crystals at high energy) and the refraction shift
-of strongly asymmetric cuts. When the selected curve's half-height main lobe
-reaches either scan end, the scan is doubled and XOP is rerun, up to ±20000 µrad
-and within a 15-second rerun budget, instead of replacing the bent-crystal
-response with the flat-crystal fallback.
-Wider scans keep 10001 samples, so their spacing grows with the response width.
-A `diff_pat` profile containing any non-finite row counts as a failed run,
-as does a non-finite crystalpy fallback curve. XOP writes NaN rows for some
-thick, weakly bent asymmetric Bragg cuts (for example Si(111) at 8 keV,
-α = −10°, 500 µm, R = 100 m), and skipping those rows joined the profile
-across the gap and reported a principal lobe about five times too narrow.
-The JSON plotting curve is evenly sampled to at most 2501 points for responsive
-Plotly interaction and reports both its displayed and source sample counts.
-Source and pixel response functions are applied as zero-padded linear
-convolutions using NumPy FFTs, avoiding input-dependent quadratic Python loops.
+1. Check the outermost 0.25% of samples at each end of the selected curve.
+   If either end band exceeds 0.5% of the peak, double the angular range.
+   An initial scan that passes this check needs no second solve.
+2. Each wider scan keeps the initial angular spacing to within rounding,
+   preserving narrow dips between fringes. Continue until both end bands
+   pass and the trapezoidal integral changes by at most 0.25% relative to
+   the larger of the last two integrals. The solver limits are 80,001 points,
+   ±20,000 µrad and a 15-second scan budget starting with the first run.
+3. After widening, check the total FWHM separately for the current source
+   and detector. Recompute the convolution using the final profile cropped
+   to the previous window. A change above 0.25% or an undefined comparison
+   width raises `total_resolution_window_sensitive`. This diagnostic does
+   not trigger another scan.
+
+If a limit or interruption prevents convergence but a complete principal
+lobe is available, the result carries `reflectivity_window_limited`. The
+**Crystal response** panel labels the integral **Window integral**. The
+next request retries interrupted scans. The angular cap also generates
+`reflectivity_scan_capped`. These checks detect sensitivity to the chosen
+window. They do not establish experimental accuracy.
+
+An incomplete XOP grid or any non-finite row invalidates that run. Discarding
+individual rows could join two lobes across a gap. If no usable XOP profile
+has both half-height crossings, the adapter tries the labeled crystalpy
+fallback. A non-finite fallback curve is also rejected.
+
+### Widths and display curves
+
+The selected intensity is σ, π, or their arithmetic mean for unpolarized
+light. Both the intrinsic and total FWHM use linear interpolation at the two
+half-height crossings of the connected lobe containing the global maximum.
+This excludes disconnected Pendellösung side lobes. All metrics and the
+zero-padded NumPy FFT convolutions use the full grid.
+
+In `POST /api/calculate`, `reflectivity_curve` contains the common energy
+offsets `x`, absolute `sigma`, `pi` and `selected` intensities, and point
+counts. When available, `half_height_ev` gives the selected curve's two
+crossings. After successful convolution, `reflectivity_curve.total` contains
+its own padded `x` grid, peak-normalized intensity `normalized`, the two
+crossings `half_height_ev` and the original `source_points` count. Both
+display grids retain at most 2,501 points. They preserve the endpoints,
+peak and samples bracketing each principal half-height crossing. Spacing
+can therefore vary across a displayed profile.
+
+**Reflectivity** shows absolute crystal intensities. **Compare widths**
+scales the crystal and total curves to their own peaks for a shape comparison.
+**FWHM markers** use the full-grid crossings in either view. The scalar
+peak and integral always describe the selected absolute crystal response.
+
+### Regression checks
+
+For the default Bragg Si(111) setup at 27.3 keV, the ±500 µrad scan ends
+just below half maximum. Extending to ±4,000 µrad at 0.1 µrad spacing changes
+the integral from 107.823 to 178.266 eV and the total FWHM from 190.995 to
+196.205 eV, while the intrinsic FWHM stays at 193.710 eV. The opt-in XOP
+suite checks the widened result. It also checks that plotted curves reproduce
+the full-grid FWHM for the six Si reference setups, including Si(220) with
+its narrow sub-half-height gaps.
 
 An opt-in integration test checks asymmetric Si(111) Bragg at alpha ±10° on
 both branches against a 40001-point real XOP scan, independently constructed

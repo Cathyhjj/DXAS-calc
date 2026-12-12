@@ -1,3 +1,5 @@
+import { readWorkspace } from "./planning.js";
+
 export const DEFAULT_CONFIG = Object.freeze({
   geometry: "bragg",
   material: "Si",
@@ -64,11 +66,15 @@ function normalizedConfig(candidate) {
   return config;
 }
 
-export function serializeConfiguration(config) {
-  return JSON.stringify({ format: "dxascalc-configuration", version: 1, config: normalizedConfig(config) }, null, 2) + "\n";
+export function serializeConfiguration(config, workspace) {
+  return JSON.stringify({ format: "dxascalc-configuration", version: 1, config: normalizedConfig(config), workspace: readWorkspace(workspace) }, null, 2) + "\n";
 }
 
 export function parseConfiguration(text) {
+  return parseSetup(text).config;
+}
+
+export function parseSetup(text) {
   let payload;
   try {
     payload = JSON.parse(text);
@@ -78,7 +84,7 @@ export function parseConfiguration(text) {
   if (!payload || payload.format !== "dxascalc-configuration" || payload.version !== 1) {
     throw new Error("This is not a supported DXASCalc configuration file.");
   }
-  return normalizedConfig(payload.config);
+  return { config: normalizedConfig(payload.config), workspace: readWorkspace(payload.workspace) };
 }
 
 export function configurationFilename(config, now = new Date()) {

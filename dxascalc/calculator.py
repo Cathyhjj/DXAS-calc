@@ -362,7 +362,7 @@ def calculate(config: DXASConfig) -> CalculationResult:
                     "energy_unreachable",
                     (
                         "Energy is below the Bragg limit for this material and "
-                        "reflection (minimum %.6g keV)." % minimum_energy
+                        "reflection (minimum %.8g eV)." % (minimum_energy * 1000)
                     ),
                     "energy_kev",
                 ),

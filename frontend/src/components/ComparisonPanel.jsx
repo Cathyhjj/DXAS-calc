@@ -115,56 +115,6 @@ export function ComparisonPanel({
         </p>
       ) : null}
 
-      <section className="comparison-panel__inputs" aria-labelledby="comparison-inputs-heading">
-        <h3 id="comparison-inputs-heading">Changed scientific inputs</h3>
-        {!hasCurrentSnapshot ? (
-          <p className="comparison-panel__footnote">No calculated result is available to compare.</p>
-        ) : inputChanges.length ? (
-          <div className="comparison-table" role="table" aria-label="Input differences between calculated snapshots">
-            <div className="comparison-table__row comparison-table__row--header" role="row">
-              <span role="columnheader">Input</span>
-              <span role="columnheader">Baseline</span>
-              <span role="columnheader">Latest calculated</span>
-              <span role="columnheader">Unit</span>
-            </div>
-            {inputChanges.map((change) => (
-              <div className="comparison-table__row" role="row" key={change.key}>
-                <strong role="cell">{change.label}</strong>
-                <span role="cell">{change.baseline}</span>
-                <span role="cell">{change.current}</span>
-                <span role="cell">{change.unit || "—"}</span>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <p className="comparison-panel__footnote">Both calculated snapshots use the same inputs.</p>
-        )}
-      </section>
-
-      <section className="comparison-panel__models" aria-labelledby="comparison-models-heading">
-        <h3 id="comparison-models-heading">Model provenance</h3>
-        <div className="comparison-table" role="table" aria-label="Model provenance of compared results">
-          <div className="comparison-table__row comparison-table__row--header" role="row">
-            <span role="columnheader">Model</span>
-            <span role="columnheader">Baseline</span>
-            <span role="columnheader">Latest calculated</span>
-            <span role="columnheader">Match</span>
-          </div>
-          <div className="comparison-table__row" role="row">
-            <strong role="cell">Crystal response</strong>
-            <span role="cell">{provenance.baselineReflectivity}</span>
-            <span role="cell">{provenance.currentReflectivity}</span>
-            <span role="cell">{provenance.sameReflectivity ? "Same model" : "Different or unavailable"}</span>
-          </div>
-          <div className="comparison-table__row" role="row">
-            <strong role="cell">Total resolution method</strong>
-            <span role="cell">{provenance.baselineTotalMethod}</span>
-            <span role="cell">{provenance.currentTotalMethod}</span>
-            <span role="cell">{provenance.sameTotalMethod ? "Same method" : "Different or unavailable"}</span>
-          </div>
-        </div>
-      </section>
-
       <div className="comparison-table comparison-body" role="table" aria-label="Comparison with saved baseline">
         <div className="comparison-table__row comparison-table__row--header comparison-row" role="row">
           <span role="columnheader">Metric</span>
@@ -192,6 +142,56 @@ export function ComparisonPanel({
           </div>
         ))}
       </div>
+      <section className="comparison-panel__inputs" aria-labelledby="comparison-inputs-heading">
+        <h3 id="comparison-inputs-heading">Changed scientific inputs</h3>
+        {!hasCurrentSnapshot ? (
+          <p className="comparison-panel__footnote">No calculated result is available to compare.</p>
+        ) : inputChanges.length ? (
+          <div className="comparison-table" role="table" aria-label="Input differences between calculated snapshots">
+            <div className="comparison-table__row comparison-table__row--header" role="row">
+              <span role="columnheader">Input</span>
+              <span role="columnheader">Baseline</span>
+              <span role="columnheader">Latest calculated</span>
+              <span role="columnheader">Unit</span>
+            </div>
+            {inputChanges.map((change) => (
+              <div className="comparison-table__row" role="row" key={change.key}>
+                <strong role="cell">{change.label}</strong>
+                <span role="cell">{change.baseline}</span>
+                <span role="cell">{change.current}</span>
+                <span role="cell">{change.unit || "—"}</span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="comparison-panel__footnote">Both calculated snapshots use the same inputs.</p>
+        )}
+      </section>
+
+      <details key={String(modelDifference)} open={modelDifference} className="comparison-panel__models" aria-labelledby="comparison-models-heading">
+        <summary id="comparison-models-heading">Model provenance · {modelDifference ? "Review differences" : "Matching methods"}</summary>
+        <div className="comparison-table" role="table" aria-label="Model provenance of compared results">
+          <div className="comparison-table__row comparison-table__row--header" role="row">
+            <span role="columnheader">Model</span>
+            <span role="columnheader">Baseline</span>
+            <span role="columnheader">Latest calculated</span>
+            <span role="columnheader">Match</span>
+          </div>
+          <div className="comparison-table__row" role="row">
+            <strong role="cell">Crystal response</strong>
+            <span role="cell">{provenance.baselineReflectivity}</span>
+            <span role="cell">{provenance.currentReflectivity}</span>
+            <span role="cell">{provenance.sameReflectivity ? "Same model" : "Different or unavailable"}</span>
+          </div>
+          <div className="comparison-table__row" role="row">
+            <strong role="cell">Total resolution method</strong>
+            <span role="cell">{provenance.baselineTotalMethod}</span>
+            <span role="cell">{provenance.currentTotalMethod}</span>
+            <span role="cell">{provenance.sameTotalMethod ? "Same method" : "Different or unavailable"}</span>
+          </div>
+        </div>
+      </details>
+
       <p className="comparison-panel__footnote comparison-footer">
         Detector sampling is an interval per pixel. Crystal and estimated total values are energy
         FWHM. Missing values have no delta. Crystal FWHM deltas require the same response model;
