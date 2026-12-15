@@ -50,6 +50,9 @@ _MAX_SERIALIZED_CURVE_POINTS = 2_501
 _MAX_SCAN_HALF_WIDTH_URAD = 20_000.0
 _MAX_KERNEL_POINTS = 4_097
 _CACHE_SIZE = 32
+# Within this many degrees of symmetric Laue, XOP's isotropic Penning-Polder
+# strain gradient is (nearly) zero, so the bending radius barely moves the width.
+_SYMMETRIC_LAUE_TOLERANCE_DEG = 0.5
 # Thickness samples for the flat-Laue fallback's Pendellösung average.
 _PENDELLOSUNG_THICKNESS_SAMPLES = 9
 _SOLVER_CONCURRENCY = threading.BoundedSemaphore(value=2)
@@ -583,6 +586,17 @@ def _solve_with_xop(
             (
                 "reflectivity_above_unity",
                 "The bent-crystal approximation produced peak intensity above unity; the curve is reported without renormalization.",
+            )
+        )
+    if geometry_index == 1 and abs(asymmetry_angle_deg) < _SYMMETRIC_LAUE_TOLERANCE_DEG:
+        # Not a mapping error: diff_pat receives the radius (its .par echoes it)
+        # but, for planes normal to the surface and isotropic elasticity, the
+        # d-spacing gradient through the depth and the plane rotation cancel
+        # along both beam directions, so the strain gradient beta is ~0.
+        warning_messages.append(
+            (
+                "laue_symmetric_bending_not_modeled",
+                "In symmetric Laue, XOP's isotropic Penning-Polder model gives no bending-strain gradient, so this crystal width does not depend on the bending radius. Broadening from elastic anisotropy is not modeled.",
             )
         )
     label = "Bragg multilamellar" if geometry_index == 0 else "Laue Penning-Polder"

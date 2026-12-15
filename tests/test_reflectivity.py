@@ -502,6 +502,27 @@ class XopReferenceIntegrationTests(unittest.TestCase):
                 self.assertIsNotNone(result.crystal_intrinsic_resolution_ev_fwhm)
                 self.assertIsNotNone(result.total_resolution_ev_fwhm)
 
+    def test_symmetric_laue_width_is_insensitive_to_radius_and_says_so(self) -> None:
+        # diff_pat echoes the radius it was given, yet its isotropic
+        # Penning-Polder strain gradient for symmetric Laue is ~1e-14 cm^-1, so
+        # the width is the same from R = 1e7 m to 0.5 m. A small cut makes the
+        # radius matter again, which shows the radius does reach the solver.
+        widths = {}
+        for alpha in (0.0, 10.0):
+            for radius in (1.0e7, 0.5):
+                reflectivity_module._solve_cached.cache_clear()
+                config = DXASConfig.from_mapping(
+                    {"geometry": "laue", "crystal_thickness_um": 200.0,
+                     "bending_radius_m": radius, "asymmetry_angle_deg": alpha}
+                )
+                result = enrich_with_intrinsic_resolution(config, calculate(config))
+                self.assertIn("xop", result.reflectivity_model.lower())
+                widths[alpha, radius] = result.crystal_intrinsic_resolution_ev_fwhm
+                codes = [warning.code for warning in result.warnings]
+                self.assertEqual("laue_symmetric_bending_not_modeled" in codes, alpha == 0.0)
+        self.assertTrue(math.isclose(widths[0.0, 1.0e7], widths[0.0, 0.5], rel_tol=1e-3))
+        self.assertGreater(abs(widths[10.0, 1.0e7] - widths[10.0, 0.5]), 0.5)
+
     def test_si_reflections_match_xop_diff_pat_v1_8_reference(self) -> None:
         fixture_path = (
             Path(__file__).parent
@@ -567,7 +588,9 @@ class XopScanWindowTests(unittest.TestCase):
     def tearDown(self) -> None:
         reflectivity_module._solve_cached.cache_clear()
 
-    def solve_with_synthetic_profile(self, fwhm_urad: float, fallback=None, nan_within_urad=None):
+    def solve_with_synthetic_profile(
+        self, fwhm_urad: float, fallback=None, nan_within_urad=None, config=None
+    ):
         sigma_urad = fwhm_urad / (2.0 * math.sqrt(2.0 * math.log(2.0)))
         scans = []
 
@@ -590,7 +613,7 @@ class XopScanWindowTests(unittest.TestCase):
             if fallback is None
             else {"return_value": fallback}
         )
-        config = DXASConfig()
+        config = config or DXASConfig()
         angle = calculate(config).bragg_angle_deg
         with TemporaryDirectory() as fake_bin:
             name = "diff_pat.exe" if reflectivity_module.platform.system() == "Windows" else "diff_pat"
@@ -639,6 +662,24 @@ class XopScanWindowTests(unittest.TestCase):
 
         self.assertEqual(solution.model, "crystalpy flat fallback")
         self.assertEqual(scans, [(-500.0, 500.0)])
+
+    def test_symmetric_laue_warns_that_the_width_ignores_the_bending_radius(self) -> None:
+        cases = ((0.0, True), (0.3, True), (-0.3, True), (10.0, False))
+        for alpha, warned in cases:
+            with self.subTest(alpha=alpha):
+                reflectivity_module._solve_cached.cache_clear()
+                config = DXASConfig.from_mapping(
+                    {"geometry": "laue", "asymmetry_angle_deg": alpha, "bending_radius_m": 0.5}
+                )
+                solution, _scans, _angle = self.solve_with_synthetic_profile(100.0, config=config)
+                codes = [code for code, _ in solution.warning_messages]
+                self.assertEqual("laue_symmetric_bending_not_modeled" in codes, warned)
+        reflectivity_module._solve_cached.cache_clear()
+        solution, _scans, _angle = self.solve_with_synthetic_profile(100.0)
+        self.assertNotIn(
+            "laue_symmetric_bending_not_modeled",
+            [code for code, _ in solution.warning_messages],
+        )
 
     def test_diff_pat_timeout_fallback_is_not_cached_and_xop_is_retried(self) -> None:
         # A transient diff_pat timeout (a busy host) must not pin the flat
