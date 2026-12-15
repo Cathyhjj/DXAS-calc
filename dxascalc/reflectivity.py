@@ -25,7 +25,7 @@ from typing import Callable, Sequence, Tuple
 
 import numpy as np
 
-from .calculator import focus_numerator
+from .calculator import _coerce_enum, focus_numerator
 from .models import (
     CalculationIssue,
     CalculationResult,
@@ -50,6 +50,11 @@ _MAX_SERIALIZED_CURVE_POINTS = 2_501
 _MAX_SCAN_HALF_WIDTH_URAD = 20_000.0
 _MAX_KERNEL_POINTS = 4_097
 _CACHE_SIZE = 32
+# Within this many degrees of symmetric Laue, XOP's isotropic Penning-Polder
+# strain gradient is (nearly) zero, so the bending radius barely moves the width.
+_SYMMETRIC_LAUE_TOLERANCE_DEG = 0.5
+# Thickness samples for the flat-Laue fallback's Pendellösung average.
+_PENDELLOSUNG_THICKNESS_SAMPLES = 9
 _SOLVER_CONCURRENCY = threading.BoundedSemaphore(value=2)
 _SOLVER_ACQUIRE_TIMEOUT_SECONDS = 2.0
 _ENRICHMENT_CONCURRENCY = threading.BoundedSemaphore(value=2)
@@ -189,6 +194,89 @@ def _principal_lobe_reaches_scan_edge(values: Sequence[float]) -> bool:
     while right + 1 < len(values) and values[right + 1] >= half:
         right += 1
     return left == 0 or right == len(values) - 1
+
+
+def _above_half_lobe_count(values: Sequence[float]) -> int:
+    """Count the separate runs of samples at or above half the maximum."""
+
+    peak = max(values)
+    if not peak > 0.0:
+        return 0
+    half = peak / 2.0
+    count = 0
+    inside = False
+    for value in values:
+        if value >= half and not inside:
+            count += 1
+        inside = value >= half
+    return count
+
+
+def _laue_pendellosung_average(
+    scan,
+    setup,
+    *,
+    thickness_um: float,
+    energy_ev: float,
+    scan_half_urad: float,
+    deviations: Sequence[float],
+    **scan_arguments,
+) -> Tuple[Tuple[float, ...], Tuple[float, ...]]:
+    """Return a flat-Laue sigma/pi curve averaged over Pendellösung fringes.
+
+    A flat Laue crystal oscillates with thickness as well as angle, and away
+    from the exact Bragg angle the fringes chirp, so no single angular window
+    averages them: the central fringe stays wider than the asymptotic period.
+    Averaging the reflectivity over crystal thickness removes the fringes at
+    every angle at once and leaves the envelope a real crystal (thickness
+    variation, divergence) measures, whose width is close to the Darwin width.
+    The Hann window spans about +-1.2 Pendellösung lengths (less for a crystal
+    thinner than that), and the curve is smooth enough for a coarser grid.
+    """
+
+    psi = abs(complex(setup.psiH(energy_ev)) * complex(setup.psiH_bar(energy_ev))) ** 0.5
+    normal = setup.vectorNormalSurface().getNormalizedVector()
+    gamma_0 = abs(setup.vectorK0direction(energy_ev).getNormalizedVector().scalarProduct(normal))
+    gamma_h = abs(setup.vectorKhdirection(energy_ev).getNormalizedVector().scalarProduct(normal))
+    wavelength_m = 12398.419843320026e-10 / energy_ev
+    pendellosung_um = wavelength_m * math.sqrt(gamma_0 * gamma_h) / psi * 1.0e6
+    half_span_um = min(1.2 * pendellosung_um, 0.9 * thickness_um)
+    if not (math.isfinite(half_span_um) and half_span_um > 0.0):
+        raise ValueError("the Pendellösung length is not finite")
+
+    darwin_rad = 2.0 * float(setup.darwinHalfwidthS(energy_ev))
+    points = _SCAN_POINTS
+    if math.isfinite(darwin_rad) and darwin_rad > 0.0:
+        points = int(
+            min(_SCAN_POINTS, max(2_001, math.ceil(80.0 * scan_half_urad * 1.0e-6 / darwin_rad) + 1))
+        )
+    samples = _PENDELLOSUNG_THICKNESS_SAMPLES
+    weights = [math.sin(math.pi * (index + 1) / (samples + 1)) ** 2 for index in range(samples)]
+    sigma_sum = np.zeros(points)
+    pi_sum = np.zeros(points)
+    grid = None
+    for index, weight in enumerate(weights):
+        offset = (2.0 * index / (samples - 1) - 1.0) * half_span_um
+        data, _setup, grid = scan(
+            thickness=(thickness_um + offset) * 1.0e-6,
+            angle_deviation_min=-scan_half_urad * 1.0e-6,
+            angle_deviation_max=scan_half_urad * 1.0e-6,
+            angle_deviation_points=points,
+            **scan_arguments,
+        )
+        sigma = np.asarray(data["intensityS"], dtype=np.float64)
+        pi = np.asarray(data["intensityP"], dtype=np.float64)
+        if not (np.all(np.isfinite(sigma)) and np.all(np.isfinite(pi))):
+            raise ValueError("crystalpy returned non-finite reflectivity values")
+        sigma_sum += weight * sigma
+        pi_sum += weight * pi
+    total = sum(weights)
+    grid = np.asarray(grid, dtype=np.float64)
+    target = np.asarray(deviations, dtype=np.float64)
+    return (
+        tuple(float(v) for v in np.interp(target, grid, sigma_sum / total)),
+        tuple(float(v) for v in np.interp(target, grid, pi_sum / total)),
+    )
 
 
 def combine_resolution_fwhm(*terms_ev: float) -> float:
@@ -500,6 +588,17 @@ def _solve_with_xop(
                 "The bent-crystal approximation produced peak intensity above unity; the curve is reported without renormalization.",
             )
         )
+    if geometry_index == 1 and abs(asymmetry_angle_deg) < _SYMMETRIC_LAUE_TOLERANCE_DEG:
+        # Not a mapping error: diff_pat receives the radius (its .par echoes it)
+        # but, for planes normal to the surface and isotropic elasticity, the
+        # d-spacing gradient through the depth and the plane rotation cancel
+        # along both beam directions, so the strain gradient beta is ~0.
+        warning_messages.append(
+            (
+                "laue_symmetric_bending_not_modeled",
+                "In symmetric Laue, XOP's isotropic Penning-Polder model gives no bending-strain gradient, so this crystal width does not depend on the bending radius. Broadening from elastic anisotropy is not modeled.",
+            )
+        )
     label = "Bragg multilamellar" if geometry_index == 0 else "Laue Penning-Polder"
     return ReflectivitySolution(
         energy_offset_ev=x,
@@ -543,20 +642,24 @@ def _solve_with_crystalpy(
     scan_half = _scan_half_width_urad(thickness_um, radius_m)
     xop_angle = xop_asymmetry_angle_deg(geometry, asymmetry_angle_deg, condition)
     geometry_index = 0 if geometry == GeometryType.BRAGG.value else 1
+    scan_arguments = dict(
+        crystal_name=material,
+        miller_h=h,
+        miller_k=k,
+        miller_l=l,
+        asymmetry_angle=math.radians(xop_angle),
+        geometry_type_index=geometry_index,
+        energy=energy_ev,
+        calculation_strategy_flag=1,
+    )
+    averaged = False
     try:
-        data, _setup, deviations = calc_xcrystal_angular_scan(
-            crystal_name=material,
-            miller_h=h,
-            miller_k=k,
-            miller_l=l,
+        data, setup, deviations = calc_xcrystal_angular_scan(
             thickness=thickness_um * 1.0e-6,
-            asymmetry_angle=math.radians(xop_angle),
-            geometry_type_index=geometry_index,
-            energy=energy_ev,
             angle_deviation_min=-scan_half * 1.0e-6,
             angle_deviation_max=scan_half * 1.0e-6,
             angle_deviation_points=_SCAN_POINTS,
-            calculation_strategy_flag=1,
+            **scan_arguments,
         )
         intensities = tuple(float(v) for v in data["intensityS"]) + tuple(
             float(v) for v in data["intensityP"]
@@ -567,6 +670,25 @@ def _solve_with_crystalpy(
             raise ValueError("crystalpy returned non-finite reflectivity values")
         sigma_raw = tuple(max(0.0, float(v)) for v in data["intensityS"])
         pi_raw = tuple(max(0.0, float(v)) for v in data["intensityP"])
+        # A flat Laue curve is all Pendellösung fringes, and the lobe holding
+        # the global maximum is one fringe, several times narrower than the
+        # envelope (0.17 eV against about 1 eV for Si(111), 8 keV, 50 um).
+        # Measure the fringe-averaged curve instead whenever fringes split it.
+        if geometry_index == 1 and _above_half_lobe_count(
+            _select_curve(sigma_raw, pi_raw, polarization)
+        ) > 1:
+            sigma_raw, pi_raw = _laue_pendellosung_average(
+                calc_xcrystal_angular_scan,
+                setup,
+                thickness_um=thickness_um,
+                energy_ev=energy_ev,
+                scan_half_urad=scan_half,
+                deviations=deviations,
+                **scan_arguments,
+            )
+            sigma_raw = tuple(max(0.0, value) for value in sigma_raw)
+            pi_raw = tuple(max(0.0, value) for value in pi_raw)
+            averaged = True
         tangent = math.tan(math.radians(bragg_angle_deg))
         direction = -1.0 if radius_m >= 0.0 else 1.0
         energy_offset = tuple(
@@ -583,6 +705,20 @@ def _solve_with_crystalpy(
             f"XOP failed ({primary_error}); crystalpy fallback failed ({exc})"
         ) from exc
     label = "Bragg" if geometry_index == 0 else "Laue"
+    warning_messages: Tuple[Tuple[str, str], ...] = (
+        (
+            "flat_crystal_reflectivity_fallback",
+            "XOP bent-crystal calculation failed; this fallback curve is flat-crystal dynamical diffraction and omits bending-strain broadening.",
+        ),
+    )
+    if averaged:
+        label += " (Pendellösung-averaged)"
+        warning_messages += (
+            (
+                "laue_pendellosung_averaged",
+                "The flat Laue fallback curve is averaged over crystal thickness to remove Pendellösung fringes; its width is the fringe envelope, not a single fringe.",
+            ),
+        )
     return ReflectivitySolution(
         energy_offset_ev=x,
         sigma=sigma,
@@ -592,12 +728,7 @@ def _solve_with_crystalpy(
             f"crystalpy {_package_version('crystalpy')} / xraylib "
             f"{_package_version('xraylib')} flat perfect-crystal {label} fallback"
         ),
-        warning_messages=(
-            (
-                "flat_crystal_reflectivity_fallback",
-                "XOP bent-crystal calculation failed; this fallback curve is flat-crystal dynamical diffraction and omits bending-strain broadening.",
-            ),
-        ),
+        warning_messages=warning_messages,
     )
 
 
@@ -645,23 +776,22 @@ def _solve_cached(
         _SOLVER_CONCURRENCY.release()
 
 
+def _enum_value(enum_type, value) -> str:
+    """Read an enum field the way validation did (case and spaces ignored)."""
+
+    member = _coerce_enum(enum_type, value)
+    return str(member.value) if member is not None else str(value).strip().lower()
+
+
 def solve_crystal_reflectivity(
     config: DXASConfig, bragg_angle_deg: float
 ) -> ReflectivitySolution:
     """Cache XOP success; retry XOP after temporary flat-crystal fallback."""
 
-    material = config.material.value if isinstance(config.material, Material) else str(config.material)
-    geometry = config.geometry.value if isinstance(config.geometry, GeometryType) else str(config.geometry).lower()
-    polarization = (
-        config.polarization.value
-        if isinstance(config.polarization, Polarization)
-        else str(config.polarization).lower()
-    )
-    condition = (
-        config.condition.value
-        if isinstance(config.condition, Condition)
-        else str(config.condition).lower()
-    )
+    material = _enum_value(Material, config.material)
+    geometry = _enum_value(GeometryType, config.geometry)
+    polarization = _enum_value(Polarization, config.polarization)
+    condition = _enum_value(Condition, config.condition)
     arguments = dict(
         material=material,
         h=int(config.h),
@@ -843,11 +973,7 @@ def _enrich_with_intrinsic_resolution_unbounded(
     warnings = list(result.warnings)
     for code, message in solution.warning_messages:
         warnings.append(CalculationIssue("warning", code, message, None))
-    geometry_value = (
-        config.geometry.value
-        if isinstance(config.geometry, GeometryType)
-        else str(config.geometry).lower()
-    )
+    geometry_value = _enum_value(GeometryType, config.geometry)
     if geometry_value == GeometryType.LAUE.value:
         warnings.append(
             CalculationIssue(

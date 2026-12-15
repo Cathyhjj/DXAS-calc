@@ -502,6 +502,27 @@ class XopReferenceIntegrationTests(unittest.TestCase):
                 self.assertIsNotNone(result.crystal_intrinsic_resolution_ev_fwhm)
                 self.assertIsNotNone(result.total_resolution_ev_fwhm)
 
+    def test_symmetric_laue_width_is_insensitive_to_radius_and_says_so(self) -> None:
+        # diff_pat echoes the radius it was given, yet its isotropic
+        # Penning-Polder strain gradient for symmetric Laue is ~1e-14 cm^-1, so
+        # the width is the same from R = 1e7 m to 0.5 m. A small cut makes the
+        # radius matter again, which shows the radius does reach the solver.
+        widths = {}
+        for alpha in (0.0, 10.0):
+            for radius in (1.0e7, 0.5):
+                reflectivity_module._solve_cached.cache_clear()
+                config = DXASConfig.from_mapping(
+                    {"geometry": "laue", "crystal_thickness_um": 200.0,
+                     "bending_radius_m": radius, "asymmetry_angle_deg": alpha}
+                )
+                result = enrich_with_intrinsic_resolution(config, calculate(config))
+                self.assertIn("xop", result.reflectivity_model.lower())
+                widths[alpha, radius] = result.crystal_intrinsic_resolution_ev_fwhm
+                codes = [warning.code for warning in result.warnings]
+                self.assertEqual("laue_symmetric_bending_not_modeled" in codes, alpha == 0.0)
+        self.assertTrue(math.isclose(widths[0.0, 1.0e7], widths[0.0, 0.5], rel_tol=1e-3))
+        self.assertGreater(abs(widths[10.0, 1.0e7] - widths[10.0, 0.5]), 0.5)
+
     def test_si_reflections_match_xop_diff_pat_v1_8_reference(self) -> None:
         fixture_path = (
             Path(__file__).parent
@@ -567,7 +588,9 @@ class XopScanWindowTests(unittest.TestCase):
     def tearDown(self) -> None:
         reflectivity_module._solve_cached.cache_clear()
 
-    def solve_with_synthetic_profile(self, fwhm_urad: float, fallback=None, nan_within_urad=None):
+    def solve_with_synthetic_profile(
+        self, fwhm_urad: float, fallback=None, nan_within_urad=None, config=None
+    ):
         sigma_urad = fwhm_urad / (2.0 * math.sqrt(2.0 * math.log(2.0)))
         scans = []
 
@@ -590,7 +613,7 @@ class XopScanWindowTests(unittest.TestCase):
             if fallback is None
             else {"return_value": fallback}
         )
-        config = DXASConfig()
+        config = config or DXASConfig()
         angle = calculate(config).bragg_angle_deg
         with TemporaryDirectory() as fake_bin:
             name = "diff_pat.exe" if reflectivity_module.platform.system() == "Windows" else "diff_pat"
@@ -639,6 +662,78 @@ class XopScanWindowTests(unittest.TestCase):
 
         self.assertEqual(solution.model, "crystalpy flat fallback")
         self.assertEqual(scans, [(-500.0, 500.0)])
+
+    def test_symmetric_laue_warns_that_the_width_ignores_the_bending_radius(self) -> None:
+        cases = ((0.0, True), (0.3, True), (-0.3, True), (10.0, False))
+        for alpha, warned in cases:
+            with self.subTest(alpha=alpha):
+                reflectivity_module._solve_cached.cache_clear()
+                config = DXASConfig.from_mapping(
+                    {"geometry": "laue", "asymmetry_angle_deg": alpha, "bending_radius_m": 0.5}
+                )
+                solution, _scans, _angle = self.solve_with_synthetic_profile(100.0, config=config)
+                codes = [code for code, _ in solution.warning_messages]
+                self.assertEqual("laue_symmetric_bending_not_modeled" in codes, warned)
+        reflectivity_module._solve_cached.cache_clear()
+        solution, _scans, _angle = self.solve_with_synthetic_profile(100.0)
+        self.assertNotIn(
+            "laue_symmetric_bending_not_modeled",
+            [code for code, _ in solution.warning_messages],
+        )
+
+    def test_diff_pat_timeout_fallback_is_not_cached_and_xop_is_retried(self) -> None:
+        # A transient diff_pat timeout (a busy host) must not pin the flat
+        # fallback for these inputs: the next request runs XOP again and only
+        # that success enters the cache.
+        fallback = ReflectivitySolution(
+            energy_offset_ev=(-1.0, 0.0, 1.0),
+            sigma=(0.0, 1.0, 0.0),
+            pi=(0.0, 1.0, 0.0),
+            selected=(0.0, 1.0, 0.0),
+            model="crystalpy flat fallback",
+            warning_messages=(("flat_crystal_reflectivity_fallback", "XOP failed"),),
+        )
+        runs = []
+
+        def diff_pat(args, *, input, cwd, timeout, **_kwargs):
+            runs.append(timeout)
+            if len(runs) == 1:
+                raise reflectivity_module.subprocess.TimeoutExpired(args, timeout)
+            lines = input.splitlines()
+            low, high, points = float(lines[8]), float(lines[9]), int(lines[10])
+            rows = []
+            for index in range(points):
+                angle = low + (high - low) * index / (points - 1)
+                value = math.exp(-0.5 * (angle / 40.0) ** 2)
+                rows.append(f"{angle:.9g} 0 0 0 0 {value:.12g} {value:.12g}")
+            (Path(cwd) / "diff_pat.dat").write_text("\n".join(rows) + "\n")
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        config = DXASConfig()
+        angle = calculate(config).bragg_angle_deg
+        with TemporaryDirectory() as fake_bin:
+            name = "diff_pat.exe" if reflectivity_module.platform.system() == "Windows" else "diff_pat"
+            (Path(fake_bin) / name).touch()
+            with (
+                mock.patch("xoppylib.xoppy_util.locations.home_bin", return_value=fake_bin),
+                mock.patch("xoppylib.crystals.tools.bragg_calc2"),
+                mock.patch.object(reflectivity_module.subprocess, "run", side_effect=diff_pat),
+                mock.patch.object(
+                    reflectivity_module, "_solve_with_crystalpy", return_value=fallback
+                ) as secondary,
+            ):
+                first = solve_crystal_reflectivity(config, angle)
+                cached_after_fallback = reflectivity_module._solve_cached.cache_info().currsize
+                second = solve_crystal_reflectivity(config, angle)
+                third = solve_crystal_reflectivity(config, angle)
+
+        self.assertEqual(first.model, "crystalpy flat fallback")
+        self.assertEqual(cached_after_fallback, 0)
+        self.assertIn("XOPPY", second.model)
+        self.assertIs(third, second)
+        self.assertEqual(len(runs), 2)
+        self.assertEqual(secondary.call_count, 1)
+        self.assertEqual(reflectivity_module._solve_cached.cache_info().currsize, 1)
 
 
     def test_non_finite_rows_fail_the_xop_run_instead_of_being_skipped(self) -> None:
@@ -704,6 +799,89 @@ class CrystalpyFallbackTests(unittest.TestCase):
                     primary_error=reflectivity_module.ReflectivityUnavailableError("XOP failed"),
                 )
         fake.assert_called_once()
+
+
+    def test_above_half_lobe_count_counts_separate_runs(self) -> None:
+        self.assertEqual(reflectivity_module._above_half_lobe_count((0.0, 1.0, 0.0)), 1)
+        self.assertEqual(
+            reflectivity_module._above_half_lobe_count((0.6, 0.1, 1.0, 0.2, 0.7, 0.7, 0.0)), 3
+        )
+        self.assertEqual(reflectivity_module._above_half_lobe_count((0.0, 0.0)), 0)
+
+
+@unittest.skipUnless(
+    importlib.util.find_spec("crystalpy") is not None,
+    "crystalpy is required to exercise the flat-crystal fallback",
+)
+class LaueFallbackWidthTests(unittest.TestCase):
+    def test_flat_laue_fallback_reports_the_fringe_envelope_not_one_fringe(self) -> None:
+        # Si(111), 8 keV, symmetric Laue, 50 um: the flat curve splits into five
+        # above-half Pendellösung lobes, and the lobe at the global maximum is
+        # 0.167 eV wide.  A 13-thickness Hann average over +-1.2 Pendellösung
+        # lengths (18.3 um) on a 4001-point scan gives 1.017 eV, close to the
+        # 1.08 eV Darwin width 2*|chi_h|/sin(2 theta) * E/tan(theta).  XOP's
+        # Penning-Polder model gives 1.43 eV for this crystal at R = 1e7 m.
+        result = calculate(
+            DXASConfig(geometry="laue", crystal_thickness_um=50.0, bending_radius_m=1.0e7)
+        )
+        solution = reflectivity_module._solve_with_crystalpy(
+            material="Si", h=1, k=1, l=1, energy_ev=8000.0, geometry="laue",
+            asymmetry_angle_deg=0.0, condition="upper", thickness_um=50.0,
+            radius_m=1.0e7, polarization="sigma", bragg_angle_deg=result.bragg_angle_deg,
+            primary_error=reflectivity_module.ReflectivityUnavailableError("XOP failed"),
+        )
+        width = interpolated_fwhm(solution.energy_offset_ev, solution.selected)
+        self.assertAlmostEqual(width, 1.02, delta=0.05)
+        self.assertEqual(reflectivity_module._above_half_lobe_count(solution.selected), 1)
+        self.assertIn("Pendellösung-averaged", solution.model)
+        self.assertIn(
+            "laue_pendellosung_averaged", [code for code, _ in solution.warning_messages]
+        )
+
+    def test_thin_single_lobe_laue_fallback_is_not_averaged(self) -> None:
+        result = calculate(
+            DXASConfig(geometry="laue", crystal_thickness_um=5.0, bending_radius_m=1.0e7)
+        )
+        solution = reflectivity_module._solve_with_crystalpy(
+            material="Si", h=1, k=1, l=1, energy_ev=8000.0, geometry="laue",
+            asymmetry_angle_deg=0.0, condition="upper", thickness_um=5.0,
+            radius_m=1.0e7, polarization="sigma", bragg_angle_deg=result.bragg_angle_deg,
+            primary_error=reflectivity_module.ReflectivityUnavailableError("XOP failed"),
+        )
+        self.assertNotIn("averaged", solution.model)
+        self.assertAlmostEqual(
+            interpolated_fwhm(solution.energy_offset_ev, solution.selected), 1.70, delta=0.05
+        )
+
+
+class EnumSpellingTests(unittest.TestCase):
+    def test_mixed_case_enums_reach_the_source_term_and_solver(self) -> None:
+        # calculate() accepts "Upper" and " LAUE " case-insensitively, so the
+        # source-size term and the solver must read them the same way; the
+        # source term used to raise "'Upper' is not a valid Condition".
+        for geometry in ("bragg", "laue"):
+            canonical = DXASConfig(geometry=geometry, condition="upper")
+            expected = source_size_resolution_ev_fwhm(canonical, calculate(canonical))
+            spelled = DXASConfig(geometry=f" {geometry.upper()} ", condition="Upper")
+            result = calculate(spelled)
+            self.assertAlmostEqual(
+                source_size_resolution_ev_fwhm(spelled, result), expected, places=12
+            )
+
+        captured = {}
+
+        def fake_solve(**arguments):
+            captured.update(arguments)
+            raise reflectivity_module._ReflectivityBusyError("stop")
+
+        config = DXASConfig(material="si", geometry="Laue", condition="LOWER", polarization="Sigma")
+        with mock.patch.object(reflectivity_module, "_solve_cached", side_effect=fake_solve):
+            with self.assertRaises(reflectivity_module._ReflectivityBusyError):
+                solve_crystal_reflectivity(config, 14.3)
+        self.assertEqual(
+            (captured["material"], captured["geometry"], captured["condition"], captured["polarization"]),
+            ("Si", "laue", "lower", "sigma"),
+        )
 
 
 class ReflectivityResourceBoundTests(unittest.TestCase):

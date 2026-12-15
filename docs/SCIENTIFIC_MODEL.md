@@ -232,9 +232,31 @@ lower-branch setup reproduces the crystal width of its mirrored upper setup.
 
 The current elasticity mapping retains the legacy isotropic Poisson ratio 0.22,
 an effectively flat sagittal radius, and the meridional radius magnitude. The
-application's radius sign mirrors the energy-offset axis. If `diff_pat` cannot
+application's radius sign mirrors the energy-offset axis.
+
+Symmetric Laue widths do not depend on the bending radius. This is a limit of
+the model, not of the mapping: `diff_pat.par` echoes the radius it was sent, and
+asymmetric Laue widths change with it (Si(111), 8 keV, 200 µm, α = 10°: 2.61 eV
+at R = 1e6 m, 5.47 eV at 0.5 m). For planes normal to the surface under isotropic
+elasticity, the in-plane strain z/R through the depth and the plane rotation x/R
+cancel along both the incident and the diffracted direction. XOP's
+Penning–Polder strain gradient is then about 1e-14 cm⁻¹ at R = 0.5 m, so the
+curve is the flat crystal's (4.00 eV at every radius for that crystal). The
+broadening that real silicon shows here comes from elastic anisotropy, which
+this mapping does not model. Within 0.5° of symmetric Laue the result therefore
+carries the `laue_symmetric_bending_not_modeled` warning. At α = 0.5° the width
+already moves by 5% between R = 1e6 m and 0.5 m. If `diff_pat` cannot
 run, crystalpy provides an explicitly labeled flat-perfect-crystal fallback;
-that fallback does not claim bending-strain broadening.
+that fallback does not claim bending-strain broadening. A flat Laue curve is
+all Pendellösung fringes, and the lobe at its global maximum is one fringe
+(0.17 eV for Si(111), 8 keV, 50 µm). When the flat Laue curve has more than one
+half-height lobe, the fallback therefore reports the reflectivity averaged over
+crystal thickness: nine crystalpy runs under a Hann window of ±1.2 Pendellösung
+lengths (at most ±0.9 t), on a grid of at least 40 samples per Darwin width,
+interpolated onto the scan. An angular moving average cannot replace this,
+because the fringes chirp and the central one stays wider than the asymptotic
+period. The averaged width is close to the Darwin width (1.02 eV against
+1.08 eV for that crystal), narrowing with Borrmann absorption in thick crystals.
 
 The reported intrinsic width uses linearly interpolated half-height crossings
 around the connected lobe containing the global maximum. This avoids including
