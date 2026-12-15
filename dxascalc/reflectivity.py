@@ -25,7 +25,7 @@ from typing import Callable, Sequence, Tuple
 
 import numpy as np
 
-from .calculator import focus_numerator
+from .calculator import _coerce_enum, focus_numerator
 from .models import (
     CalculationIssue,
     CalculationResult,
@@ -762,23 +762,22 @@ def _solve_cached(
         _SOLVER_CONCURRENCY.release()
 
 
+def _enum_value(enum_type, value) -> str:
+    """Read an enum field the way validation did (case and spaces ignored)."""
+
+    member = _coerce_enum(enum_type, value)
+    return str(member.value) if member is not None else str(value).strip().lower()
+
+
 def solve_crystal_reflectivity(
     config: DXASConfig, bragg_angle_deg: float
 ) -> ReflectivitySolution:
     """Cache XOP success; retry XOP after temporary flat-crystal fallback."""
 
-    material = config.material.value if isinstance(config.material, Material) else str(config.material)
-    geometry = config.geometry.value if isinstance(config.geometry, GeometryType) else str(config.geometry).lower()
-    polarization = (
-        config.polarization.value
-        if isinstance(config.polarization, Polarization)
-        else str(config.polarization).lower()
-    )
-    condition = (
-        config.condition.value
-        if isinstance(config.condition, Condition)
-        else str(config.condition).lower()
-    )
+    material = _enum_value(Material, config.material)
+    geometry = _enum_value(GeometryType, config.geometry)
+    polarization = _enum_value(Polarization, config.polarization)
+    condition = _enum_value(Condition, config.condition)
     arguments = dict(
         material=material,
         h=int(config.h),
@@ -960,11 +959,7 @@ def _enrich_with_intrinsic_resolution_unbounded(
     warnings = list(result.warnings)
     for code, message in solution.warning_messages:
         warnings.append(CalculationIssue("warning", code, message, None))
-    geometry_value = (
-        config.geometry.value
-        if isinstance(config.geometry, GeometryType)
-        else str(config.geometry).lower()
-    )
+    geometry_value = _enum_value(GeometryType, config.geometry)
     if geometry_value == GeometryType.LAUE.value:
         warnings.append(
             CalculationIssue(

@@ -759,6 +759,36 @@ class LaueFallbackWidthTests(unittest.TestCase):
         )
 
 
+class EnumSpellingTests(unittest.TestCase):
+    def test_mixed_case_enums_reach_the_source_term_and_solver(self) -> None:
+        # calculate() accepts "Upper" and " LAUE " case-insensitively, so the
+        # source-size term and the solver must read them the same way; the
+        # source term used to raise "'Upper' is not a valid Condition".
+        for geometry in ("bragg", "laue"):
+            canonical = DXASConfig(geometry=geometry, condition="upper")
+            expected = source_size_resolution_ev_fwhm(canonical, calculate(canonical))
+            spelled = DXASConfig(geometry=f" {geometry.upper()} ", condition="Upper")
+            result = calculate(spelled)
+            self.assertAlmostEqual(
+                source_size_resolution_ev_fwhm(spelled, result), expected, places=12
+            )
+
+        captured = {}
+
+        def fake_solve(**arguments):
+            captured.update(arguments)
+            raise reflectivity_module._ReflectivityBusyError("stop")
+
+        config = DXASConfig(material="si", geometry="Laue", condition="LOWER", polarization="Sigma")
+        with mock.patch.object(reflectivity_module, "_solve_cached", side_effect=fake_solve):
+            with self.assertRaises(reflectivity_module._ReflectivityBusyError):
+                solve_crystal_reflectivity(config, 14.3)
+        self.assertEqual(
+            (captured["material"], captured["geometry"], captured["condition"], captured["polarization"]),
+            ("Si", "laue", "lower", "sigma"),
+        )
+
+
 class ReflectivityResourceBoundTests(unittest.TestCase):
     def test_full_resolution_solution_cache_has_a_bounded_memory_footprint(self) -> None:
         self.assertEqual(reflectivity_module._solve_cached.cache_info().maxsize, 32)

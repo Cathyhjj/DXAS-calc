@@ -298,8 +298,12 @@ def focus_numerator(
     the source-size term reads the same cut as the focus through this helper.
     """
 
-    signed_theta = theta_rad if Condition(condition) is Condition.UPPER else -theta_rad
-    if GeometryType(geometry) is GeometryType.BRAGG:
+    # The same case- and space-insensitive reading validation accepted, so a
+    # Python caller's "Upper" reaches the source-size term as it did the focus.
+    signed_theta = (
+        theta_rad if _coerce_enum(Condition, condition) is Condition.UPPER else -theta_rad
+    )
+    if _coerce_enum(GeometryType, geometry) is GeometryType.BRAGG:
         return math.sin(signed_theta - asymmetry_rad)
     return math.cos(asymmetry_rad - signed_theta)
 
