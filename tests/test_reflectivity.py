@@ -706,6 +706,59 @@ class CrystalpyFallbackTests(unittest.TestCase):
         fake.assert_called_once()
 
 
+    def test_above_half_lobe_count_counts_separate_runs(self) -> None:
+        self.assertEqual(reflectivity_module._above_half_lobe_count((0.0, 1.0, 0.0)), 1)
+        self.assertEqual(
+            reflectivity_module._above_half_lobe_count((0.6, 0.1, 1.0, 0.2, 0.7, 0.7, 0.0)), 3
+        )
+        self.assertEqual(reflectivity_module._above_half_lobe_count((0.0, 0.0)), 0)
+
+
+@unittest.skipUnless(
+    importlib.util.find_spec("crystalpy") is not None,
+    "crystalpy is required to exercise the flat-crystal fallback",
+)
+class LaueFallbackWidthTests(unittest.TestCase):
+    def test_flat_laue_fallback_reports_the_fringe_envelope_not_one_fringe(self) -> None:
+        # Si(111), 8 keV, symmetric Laue, 50 um: the flat curve splits into five
+        # above-half Pendellösung lobes, and the lobe at the global maximum is
+        # 0.167 eV wide.  A 13-thickness Hann average over +-1.2 Pendellösung
+        # lengths (18.3 um) on a 4001-point scan gives 1.017 eV, close to the
+        # 1.08 eV Darwin width 2*|chi_h|/sin(2 theta) * E/tan(theta).  XOP's
+        # Penning-Polder model gives 1.43 eV for this crystal at R = 1e7 m.
+        result = calculate(
+            DXASConfig(geometry="laue", crystal_thickness_um=50.0, bending_radius_m=1.0e7)
+        )
+        solution = reflectivity_module._solve_with_crystalpy(
+            material="Si", h=1, k=1, l=1, energy_ev=8000.0, geometry="laue",
+            asymmetry_angle_deg=0.0, condition="upper", thickness_um=50.0,
+            radius_m=1.0e7, polarization="sigma", bragg_angle_deg=result.bragg_angle_deg,
+            primary_error=reflectivity_module.ReflectivityUnavailableError("XOP failed"),
+        )
+        width = interpolated_fwhm(solution.energy_offset_ev, solution.selected)
+        self.assertAlmostEqual(width, 1.02, delta=0.05)
+        self.assertEqual(reflectivity_module._above_half_lobe_count(solution.selected), 1)
+        self.assertIn("Pendellösung-averaged", solution.model)
+        self.assertIn(
+            "laue_pendellosung_averaged", [code for code, _ in solution.warning_messages]
+        )
+
+    def test_thin_single_lobe_laue_fallback_is_not_averaged(self) -> None:
+        result = calculate(
+            DXASConfig(geometry="laue", crystal_thickness_um=5.0, bending_radius_m=1.0e7)
+        )
+        solution = reflectivity_module._solve_with_crystalpy(
+            material="Si", h=1, k=1, l=1, energy_ev=8000.0, geometry="laue",
+            asymmetry_angle_deg=0.0, condition="upper", thickness_um=5.0,
+            radius_m=1.0e7, polarization="sigma", bragg_angle_deg=result.bragg_angle_deg,
+            primary_error=reflectivity_module.ReflectivityUnavailableError("XOP failed"),
+        )
+        self.assertNotIn("averaged", solution.model)
+        self.assertAlmostEqual(
+            interpolated_fwhm(solution.energy_offset_ev, solution.selected), 1.70, delta=0.05
+        )
+
+
 class ReflectivityResourceBoundTests(unittest.TestCase):
     def test_full_resolution_solution_cache_has_a_bounded_memory_footprint(self) -> None:
         self.assertEqual(reflectivity_module._solve_cached.cache_info().maxsize, 32)

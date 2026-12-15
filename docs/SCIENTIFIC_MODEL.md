@@ -234,7 +234,16 @@ The current elasticity mapping retains the legacy isotropic Poisson ratio 0.22,
 an effectively flat sagittal radius, and the meridional radius magnitude. The
 application's radius sign mirrors the energy-offset axis. If `diff_pat` cannot
 run, crystalpy provides an explicitly labeled flat-perfect-crystal fallback;
-that fallback does not claim bending-strain broadening.
+that fallback does not claim bending-strain broadening. A flat Laue curve is
+all Pendellösung fringes, and the lobe at its global maximum is one fringe
+(0.17 eV for Si(111), 8 keV, 50 µm). When the flat Laue curve has more than one
+half-height lobe, the fallback therefore reports the reflectivity averaged over
+crystal thickness: nine crystalpy runs under a Hann window of ±1.2 Pendellösung
+lengths (at most ±0.9 t), on a grid of at least 40 samples per Darwin width,
+interpolated onto the scan. An angular moving average cannot replace this,
+because the fringes chirp and the central one stays wider than the asymptotic
+period. The averaged width is close to the Darwin width (1.02 eV against
+1.08 eV for that crystal), narrowing with Borrmann absorption in thick crystals.
 
 The reported intrinsic width uses linearly interpolated half-height crossings
 around the connected lobe containing the global maximum. This avoids including
