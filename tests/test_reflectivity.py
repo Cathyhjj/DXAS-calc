@@ -640,6 +640,60 @@ class XopScanWindowTests(unittest.TestCase):
         self.assertEqual(solution.model, "crystalpy flat fallback")
         self.assertEqual(scans, [(-500.0, 500.0)])
 
+    def test_diff_pat_timeout_fallback_is_not_cached_and_xop_is_retried(self) -> None:
+        # A transient diff_pat timeout (a busy host) must not pin the flat
+        # fallback for these inputs: the next request runs XOP again and only
+        # that success enters the cache.
+        fallback = ReflectivitySolution(
+            energy_offset_ev=(-1.0, 0.0, 1.0),
+            sigma=(0.0, 1.0, 0.0),
+            pi=(0.0, 1.0, 0.0),
+            selected=(0.0, 1.0, 0.0),
+            model="crystalpy flat fallback",
+            warning_messages=(("flat_crystal_reflectivity_fallback", "XOP failed"),),
+        )
+        runs = []
+
+        def diff_pat(args, *, input, cwd, timeout, **_kwargs):
+            runs.append(timeout)
+            if len(runs) == 1:
+                raise reflectivity_module.subprocess.TimeoutExpired(args, timeout)
+            lines = input.splitlines()
+            low, high, points = float(lines[8]), float(lines[9]), int(lines[10])
+            rows = []
+            for index in range(points):
+                angle = low + (high - low) * index / (points - 1)
+                value = math.exp(-0.5 * (angle / 40.0) ** 2)
+                rows.append(f"{angle:.9g} 0 0 0 0 {value:.12g} {value:.12g}")
+            (Path(cwd) / "diff_pat.dat").write_text("\n".join(rows) + "\n")
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        config = DXASConfig()
+        angle = calculate(config).bragg_angle_deg
+        with TemporaryDirectory() as fake_bin:
+            name = "diff_pat.exe" if reflectivity_module.platform.system() == "Windows" else "diff_pat"
+            (Path(fake_bin) / name).touch()
+            with (
+                mock.patch("xoppylib.xoppy_util.locations.home_bin", return_value=fake_bin),
+                mock.patch("xoppylib.crystals.tools.bragg_calc2"),
+                mock.patch.object(reflectivity_module.subprocess, "run", side_effect=diff_pat),
+                mock.patch.object(
+                    reflectivity_module, "_solve_with_crystalpy", return_value=fallback
+                ) as secondary,
+            ):
+                first = solve_crystal_reflectivity(config, angle)
+                cached_after_fallback = reflectivity_module._solve_cached.cache_info().currsize
+                second = solve_crystal_reflectivity(config, angle)
+                third = solve_crystal_reflectivity(config, angle)
+
+        self.assertEqual(first.model, "crystalpy flat fallback")
+        self.assertEqual(cached_after_fallback, 0)
+        self.assertIn("XOPPY", second.model)
+        self.assertIs(third, second)
+        self.assertEqual(len(runs), 2)
+        self.assertEqual(secondary.call_count, 1)
+        self.assertEqual(reflectivity_module._solve_cached.cache_info().currsize, 1)
+
 
     def test_non_finite_rows_fail_the_xop_run_instead_of_being_skipped(self) -> None:
         # diff_pat writes NaN rows for some thick, nearly flat asymmetric
