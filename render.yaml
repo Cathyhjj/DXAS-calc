@@ -4,7 +4,14 @@ services:
     runtime: python
     plan: free
     buildCommand: npm ci --prefix frontend --cache /tmp/npm-cache && npm run build --prefix frontend && pip install -r requirements.txt
-    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT
+    # One XOP request can take about 30 s of solver time (a widened rerun may
+    # start 15 s into the budget and run 15 s more) plus a few seconds of
+    # crystalpy fallback, past gunicorn's 30 s default, which killed the only
+    # sync worker and answered every waiting user with a 502.  The timeout sits
+    # well above that and the browser's 45 s cancel; four threads in a single
+    # process keep the other routes answering during a solve without doubling
+    # memory, and the solver's own semaphore still caps concurrent solves at two.
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --worker-class gthread --workers 1 --threads 4 --timeout 120
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.13
